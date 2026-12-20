@@ -350,6 +350,76 @@ pub fn tailscale_problem(
     Ok(())
 }
 
+// ----- ZeroTier -----
+
+/// Checks ZeroTier settings and an optional Central API token before saving
+/// (the core's rules, which the server applies again). The token is never part
+/// of the error text.
+pub fn zerotier_problem(
+    config: &termoak_core::model::ZerotierConfig,
+    api_token: Option<&str>,
+) -> Result<(), String> {
+    let id = config.network_id.trim();
+    if id.len() != 16 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(t!("networks.zt.error.network_id").to_string());
+    }
+    if let Some(url) = config.central_url.as_deref().map(str::trim)
+        && !url.is_empty()
+    {
+        let rest = url
+            .strip_prefix("https://")
+            .or_else(|| url.strip_prefix("http://"));
+        let bad = match rest {
+            None => true,
+            Some(r) => {
+                let auth = r.split('/').next().unwrap_or("");
+                auth.is_empty()
+                    || auth.contains('@')
+                    || url.contains('?')
+                    || url.contains('#')
+                    || url.chars().any(|c| c.is_whitespace() || c.is_control())
+            }
+        };
+        if bad {
+            return Err(t!("networks.zt.error.central_url").to_string());
+        }
+    }
+    if let Some(tok) = api_token {
+        let tok = tok.trim();
+        if tok.len() > 1024 || tok.chars().any(|c| !c.is_ascii_graphic()) {
+            return Err(t!("networks.zt.error.api_token").to_string());
+        }
+    }
+    Ok(())
+}
+
+/// "Connected · 10.147.20.5" of a ZeroTier network that is up.
+pub fn zerotier_summary(status: &NetStatus, short: bool) -> String {
+    let mut parts = Vec::new();
+    if let Some(name) = status.tailnet.as_deref().filter(|s| !s.is_empty()) {
+        parts.push(name.to_string());
+    }
+    if let Some(addr) = status.node.as_ref().and_then(|n| n.addresses.first()) {
+        parts.push(addr.clone());
+    }
+    let detail = parts.join(" · ");
+    if short {
+        if !detail.is_empty() {
+            detail
+        } else {
+            status
+                .node
+                .as_ref()
+                .and_then(|n| n.node_id.clone())
+                .unwrap_or_default()
+        }
+    } else if !detail.is_empty() {
+        t!("networks.zt.up_line", detail = detail).to_string()
+    } else {
+        t!("networks.state.up").to_string()
+    }
+}
+
 /// "Tailscale", or the Headscale server's host (`http://hs.example.com:8080`
 /// → `hs.example.com:8080`).
 pub fn control_server_label(url: Option<&str>) -> String {
@@ -457,7 +527,7 @@ impl NetState {
     pub fn pending(self) -> bool {
         matches!(
             self,
-            NetState::Starting | NetState::NeedsLogin | NetState::NeedsApproval
+            NetState::Starting | NetState::NeedsAuth | NetState::NeedsLogin | NetState::NeedsApproval
         )
     }
 
@@ -468,7 +538,12 @@ impl NetState {
             (NetState::Starting, NetworkKind::Tailscale) => {
                 t!("networks.ts.state.starting").to_string()
             }
-            (NetState::Up, NetworkKind::Tailscale) => t!("networks.state.up").to_string(),
+            (NetState::Starting, NetworkKind::Zerotier) => {
+                t!("networks.zt.state.starting").to_string()
+            }
+            (NetState::Up, NetworkKind::Tailscale | NetworkKind::Zerotier) => {
+                t!("networks.state.up").to_string()
+            }
             _ => self.label(),
         }
     }
@@ -506,6 +581,13 @@ impl NetState {
             (NetState::Up, NetworkKind::Tailscale) => t!("networks.ts.state.up_hint").to_string(),
             (NetState::Starting, NetworkKind::Tailscale) => {
                 t!("networks.ts.state.starting_hint").to_string()
+            }
+            (NetState::Up, NetworkKind::Zerotier) => t!("networks.zt.state.up_hint").to_string(),
+            (NetState::Starting, NetworkKind::Zerotier) => {
+                t!("networks.zt.state.starting_hint").to_string()
+            }
+            (NetState::NeedsAuth, NetworkKind::Zerotier) => {
+                t!("networks.zt.state.approval_hint").to_string()
             }
             _ => self.hint(),
         }
@@ -747,6 +829,27 @@ pub fn host_test_error(test: &HostTest) -> String {
     if code.starts_with("security_key_") {
         return crate::security_keys::error_text(code, test.error.as_deref().unwrap_or(""));
     }
+    // A ZeroTier network says more: netd's reason, in words.
+    if code == "network_dial_failed"
+        && let (Some(net), Some(e)) = (&test.network, &test.error)
+        && net.kind == "zerotier"
+    {
+        if e.contains("waits for authorization") || e.contains("not authorized") {
+            return t!("networks.zt.error.approval", name = net.name).to_string();
+        }
+        if e.contains("is still starting") {
+            return t!("networks.zt.error.timeout").to_string();
+        }
+        if e.contains("could not start") {
+            return t!(
+                "networks.zt.error.network_error",
+                name = net.name,
+                message = tailscale_reason(e)
+            )
+            .to_string();
+        }
+        return e.clone();
+    }
     // A Tailscale network says more: netd's reason, in words.
     if code == "network_dial_failed"
         && let (Some(net), Some(e)) = (&test.network, &test.error)
@@ -927,6 +1030,44 @@ pub fn tailscale_error_text(e: ClientError, name: &str) -> String {
             }
             ("network_unavailable", "unsupported_kind", _) => {
                 return t!("networks.ts.unsupported").to_string();
+            }
+            _ => {}
+        }
+    }
+    error_text(e)
+}
+
+/// Text of an error of a ZeroTier network `name` (Test, members).
+pub fn zerotier_error_text(e: ClientError, name: &str) -> String {
+    if let ClientError::Api {
+        code,
+        message,
+        details,
+        ..
+    } = &e
+    {
+        let netd = details["netd_code"].as_str().unwrap_or("");
+        let reason = tailscale_reason(message);
+        match (code.as_str(), netd) {
+            ("network_dial_failed", "needs_auth") => {
+                return t!("networks.zt.error.approval", name = name).to_string();
+            }
+            ("network_dial_failed", "network_error") => {
+                return t!(
+                    "networks.zt.error.network_error",
+                    name = name,
+                    message = reason
+                )
+                .to_string();
+            }
+            ("network_dial_failed", "timeout") => {
+                return t!("networks.zt.error.timeout").to_string();
+            }
+            ("network_dial_failed", "limit") => {
+                return t!("networks.zt.error.limit").to_string();
+            }
+            ("network_unavailable", "unsupported_kind") => {
+                return t!("networks.zt.unsupported").to_string();
             }
             _ => {}
         }
@@ -1540,6 +1681,48 @@ mod tests {
             "termoak-8b9b2052"
         );
         assert_eq!(default_tailscale_hostname(None), "termoak-xxxxxxxx");
+    }
+
+    #[test]
+    fn zerotier_settings_and_errors() {
+        use termoak_core::model::ZerotierConfig;
+        let ok = ZerotierConfig {
+            network_id: "8056c2e21c000001".into(),
+            central_url: Some("https://zt.example.com/controller".into()),
+        };
+        assert!(zerotier_problem(&ok, Some("tok-123")).is_ok());
+        assert!(
+            zerotier_problem(
+                &ZerotierConfig {
+                    network_id: "short".into(),
+                    central_url: None,
+                },
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            zerotier_problem(
+                &ZerotierConfig {
+                    network_id: "8056c2e21c000001".into(),
+                    central_url: Some("ftp://bad".into()),
+                },
+                None
+            )
+            .is_err()
+        );
+        let tok_err = zerotier_problem(&ok, Some("secret with space")).unwrap_err();
+        assert!(!tok_err.contains("secret"));
+
+        let up: NetStatus = serde_json::from_value(json!({
+            "state": "up",
+            "tailnet": "CorpZT",
+            "node": {"node_id": "a1b2c3d4e5", "addresses": ["10.147.20.5/24"]}
+        }))
+        .unwrap();
+        assert_eq!(up.state(&NetworkKind::Zerotier), NetState::Up);
+        assert_eq!(zerotier_summary(&up, true), "CorpZT · 10.147.20.5/24");
+        assert!(NetState::NeedsAuth.pending());
     }
 
     #[test]

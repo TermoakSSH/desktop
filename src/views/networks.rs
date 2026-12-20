@@ -363,19 +363,25 @@ impl NetworksView {
         let kind = row.network.kind.clone();
         let name = row.network.name.clone();
         let tailnet = kind == NetworkKind::Tailscale;
+        let zerotier = kind == NetworkKind::Zerotier;
+        let async_join = tailnet || zerotier;
         let n2 = name.clone();
         let row2 = row.clone();
         runtime::run_in(
             cx,
             window,
             async move {
-                if !tailnet {
+                if !async_join {
                     return api::up(&api, id).await.map_err(networks::error_text);
                 }
                 // `up` waits up to 10 s; joining can take a little longer.
-                let mut st = api::up(&api, id)
-                    .await
-                    .map_err(|e| networks::tailscale_error_text(e, &n2))?;
+                let mut st = api::up(&api, id).await.map_err(|e| {
+                    if zerotier {
+                        networks::zerotier_error_text(e, &n2)
+                    } else {
+                        networks::tailscale_error_text(e, &n2)
+                    }
+                })?;
                 let until = Instant::now() + TAILNET_SETTLE;
                 while st.state == "starting" && Instant::now() < until {
                     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -388,6 +394,44 @@ impl NetworksView {
             move |this, res, window, cx| {
                 this.busy = false;
                 match res {
+                    Ok(status) if zerotier => {
+                        let state = status.state(&kind);
+                        let summary = networks::zerotier_summary(&status, true);
+                        let message = status.message.clone().unwrap_or_default();
+                        let node_id = status
+                            .node
+                            .as_ref()
+                            .and_then(|n| n.node_id.clone())
+                            .unwrap_or_else(|| "—".to_string());
+                        this.book.update(cx, |b, cx| b.set_status(id, status, cx));
+                        match state {
+                            NetState::Up => ui::success(
+                                window,
+                                cx,
+                                t!("networks.zt.up_done", name = name, summary = summary),
+                            ),
+                            NetState::NeedsAuth => {
+                                ui::notify(
+                                    window,
+                                    cx,
+                                    ToastKind::Warning,
+                                    t!("networks.zt.test.approval", name = name, node = node_id),
+                                );
+                                this.watch_login(&row2, window, cx);
+                            }
+                            NetState::Error => ui::error(
+                                window,
+                                cx,
+                                t!("networks.ts.test.error", name = name, error = message),
+                            ),
+                            other => ui::notify(
+                                window,
+                                cx,
+                                ToastKind::Warning,
+                                format!("{} · {}", other.label_for(&kind), other.hint_for(&kind)),
+                            ),
+                        }
+                    }
                     Ok(status) if tailnet => {
                         let state = status.state(&kind);
                         let summary = networks::tailnet_summary(&status, true);
@@ -737,12 +781,15 @@ impl NetworksView {
         let id = row.network.id;
         let name = row.network.name.clone();
         let tailnet = row.network.kind == NetworkKind::Tailscale;
+        let zerotier = row.network.kind == NetworkKind::Zerotier;
         runtime::run_in(
             cx,
             window,
             async move {
                 api::peers(&api, id).await.map_err(|e| {
-                    if tailnet {
+                    if zerotier {
+                        networks::zerotier_error_text(e, &name)
+                    } else if tailnet {
                         networks::tailscale_error_text(e, &name)
                     } else {
                         networks::error_text(e)
@@ -779,10 +826,13 @@ impl NetworksView {
         cx: &mut Context<Self>,
     ) {
         let tailnet = row.network.kind == NetworkKind::Tailscale;
+        let zerotier = row.network.kind == NetworkKind::Zerotier;
         let addr = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(if tailnet && address.exact {
                     "nas.tail1234.ts.net"
+                } else if zerotier {
+                    "10.147.20.10"
                 } else {
                     "10.0.0.5"
                 })
@@ -798,6 +848,8 @@ impl NetworksView {
         let model = self.model.clone();
         let hint = if tailnet && address.exact {
             t!("networks.ts.address_hint")
+        } else if zerotier && address.exact {
+            t!("networks.zt.address_hint")
         } else {
             t!(
                 "networks.add_host.address_hint",
@@ -931,9 +983,11 @@ impl NetworksView {
         let generate = plan.generate;
         let replace = plan.replace;
         let creating = plan.vault.is_some();
-        // A new tailnet network, or a new key: join it at once (Test).
-        let join =
-            plan.network.kind == NetworkKind::Tailscale && (creating || plan.secret.is_some());
+        // A new Tailscale or ZeroTier network, or a new key/token: join it at once (Test).
+        let join = matches!(
+            plan.network.kind,
+            NetworkKind::Tailscale | NetworkKind::Zerotier
+        ) && (creating || plan.secret.is_some());
         let task = runtime::spawn(cx, async move {
             let res = match plan.vault {
                 Some(vault) => api::create(&api, vault, &plan.network, plan.secret.as_ref()).await,
@@ -1194,6 +1248,7 @@ impl NetworksView {
         let editable = row.can_write;
         let wireguard = row.network.kind == NetworkKind::Wireguard;
         let tailnet = row.network.kind == NetworkKind::Tailscale;
+        let zerotier = row.network.kind == NetworkKind::Zerotier;
         // The server can join it (a Tailscale network synced from a server
         // that can, seen through one that cannot).
         let available = self
@@ -1338,7 +1393,22 @@ impl NetworksView {
                 if let Some(v) = s.magic_dns_suffix.clone().filter(|v| !v.is_empty()) {
                     facts.push((t!("networks.ts.detail.magic_dns"), v));
                 }
-                if let Some(node) = &s.node {
+                if zerotier {
+                if let Some(zt) = &row.network.zerotier
+                    && !zt.network_id.is_empty()
+                {
+                    facts.push((t!("networks.zt.detail.network_id"), zt.network_id.clone()));
+                }
+                if let Some(v) = s.tailnet.clone().filter(|v| !v.is_empty()) {
+                    facts.push((t!("networks.zt.detail.name"), v));
+                }
+                if let Some(idn) = s.node.as_ref().and_then(|n| n.node_id.clone())
+                    && !idn.is_empty()
+                {
+                    facts.push((t!("networks.zt.detail.node_id"), idn));
+                }
+            }
+            if let Some(node) = &s.node {
                     let mut names: Vec<String> = Vec::new();
                     names.extend(node.name.clone());
                     if let Some(d) = node.dns_name.as_deref().map(|d| d.trim_end_matches('.'))
@@ -1362,6 +1432,21 @@ impl NetworksView {
                             t!("networks.ts.detail.ephemeral_no").to_string()
                         },
                     ));
+                }
+            }
+            if zerotier {
+                if let Some(zt) = &row.network.zerotier
+                    && !zt.network_id.is_empty()
+                {
+                    facts.push((t!("networks.zt.detail.network_id"), zt.network_id.clone()));
+                }
+                if let Some(v) = s.tailnet.clone().filter(|v| !v.is_empty()) {
+                    facts.push((t!("networks.zt.detail.name"), v));
+                }
+                if let Some(idn) = s.node.as_ref().and_then(|n| n.node_id.clone())
+                    && !idn.is_empty()
+                {
+                    facts.push((t!("networks.zt.detail.node_id"), idn));
                 }
             }
             if let Some(node) = &s.node
@@ -1390,13 +1475,17 @@ impl NetworksView {
             .as_ref()
             .and_then(|s| s.message.clone())
             .filter(|m| !m.trim().is_empty())
-            // A tailnet's login and approval are said below, in words.
+            // A tailnet's login/approval and ZeroTier's approval are said below, in words.
             .filter(|_| {
                 !(tailnet && matches!(state, NetState::NeedsLogin | NetState::NeedsApproval))
+                    && !(zerotier && state == NetState::NeedsAuth)
             });
         let last_error = status
             .as_ref()
-            .filter(|_| tailnet && state == NetState::Error)
+            .filter(|_| {
+                (tailnet && state == NetState::Error)
+                    || (zerotier && matches!(state, NetState::Error | NetState::NeedsAuth))
+            })
             .and_then(|s| s.last_error.clone())
             .filter(|e| !message.as_deref().unwrap_or("").contains(e.as_str()));
         let auth_url = status
@@ -1407,6 +1496,112 @@ impl NetworksView {
             .as_ref()
             .and_then(|s| s.node.as_ref()?.name.clone())
             .unwrap_or_else(|| "—".to_string());
+        let zt_node_id = status
+            .as_ref()
+            .and_then(|s| s.node.as_ref()?.node_id.clone())
+            .filter(|id| !id.trim().is_empty());
+        let zt_nwid = row
+            .network
+            .zerotier
+            .as_ref()
+            .map(|z| z.network_id.clone())
+            .unwrap_or_else(|| "—".to_string());
+        let r_zt_token = row.clone();
+        let zerotier_box: Option<gpui::AnyElement> =
+            (zerotier && available).then(|| match state {
+                NetState::NeedsAuth => v_flex()
+                    .gap_2()
+                    .p_3()
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(theme.warning)
+                    .child(div().font_semibold().child(t!("networks.zt.approval.title")))
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(t!("networks.zt.approval.text", nwid = zt_nwid)),
+                    )
+                    .when_some(zt_node_id.clone(), |this, nid| {
+                        let copy_nid = nid.clone();
+                        this.child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_family(mono.clone())
+                                        .px_2()
+                                        .py_1()
+                                        .rounded(theme.radius)
+                                        .bg(theme.secondary)
+                                        .child(nid),
+                                )
+                                .child(
+                                    Button::new("zt-copy-node-id")
+                                        .small()
+                                        .icon(ui::icon(IconName::Copy))
+                                        .label(t!("common.copy"))
+                                        .on_click(move |_, window, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                copy_nid.clone(),
+                                            ));
+                                            ui::success(
+                                                window,
+                                                cx,
+                                                t!("networks.zt.node_id_copied"),
+                                            );
+                                        }),
+                                ),
+                        )
+                    })
+                    .when(watching, |this| {
+                        this.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(t!("networks.zt.approval.waiting")),
+                        )
+                    })
+                    .when(editable, |this| {
+                        this.child(
+                            h_flex().child(
+                                Button::new("zt-edit-token")
+                                    .small()
+                                    .icon(ui::icon(IconName::KeyRound))
+                                    .label(t!("networks.zt.error.other_token"))
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, window, cx| {
+                                            this.open_form(
+                                                Some(r_zt_token.clone()),
+                                                Some(TsKeyMode::New),
+                                                window,
+                                                cx,
+                                            )
+                                        },
+                                    )),
+                            ),
+                        )
+                    })
+                    .into_any_element(),
+                NetState::Error if editable => h_flex()
+                    .child(
+                        Button::new("zt-new-token")
+                            .small()
+                            .icon(ui::icon(IconName::KeyRound))
+                            .label(t!("networks.zt.error.other_token"))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.open_form(
+                                    Some(r_zt_token.clone()),
+                                    Some(TsKeyMode::New),
+                                    window,
+                                    cx,
+                                )
+                            })),
+                    )
+                    .into_any_element(),
+                _ => div().into_any_element(),
+            });
         // What a Tailscale login or approval needs, and "Use another key".
         let tailnet_box: Option<gpui::AnyElement> = (tailnet && available).then(|| match state {
             NetState::NeedsLogin => {
@@ -1546,6 +1741,8 @@ impl NetworksView {
                         state.hint_for(&row.network.kind)
                     } else if tailnet {
                         t!("networks.ts.unsupported").to_string()
+                    } else if zerotier {
+                        t!("networks.zt.unsupported").to_string()
                     } else {
                         t!("networks.unsupported_kind").to_string()
                     }),
@@ -1572,6 +1769,7 @@ impl NetworksView {
                 )
             })
             .children(tailnet_box)
+            .children(zerotier_box)
             .children(facts.into_iter().map(|(k, v)| {
                 h_flex()
                     .gap_2()
@@ -1825,6 +2023,49 @@ impl NetworksView {
                 }))
         });
 
+        // ZeroTier settings (no secrets).
+        let zerotier_card = zerotier.then(|| {
+            let zt = row.network.zerotier.clone().unwrap_or_default();
+            let mut lines: Vec<(SharedString, String)> = vec![(
+                t!("networks.zt.detail.network_id"),
+                zt.network_id.clone(),
+            )];
+            if let Some(u) = zt.central_url.clone().filter(|u| !u.is_empty()) {
+                lines.push((t!("networks.zt.detail.controller"), u));
+            }
+            if editable {
+                lines.push((
+                    t!("networks.zt.form.token"),
+                    if row.has_secret {
+                        t!("networks.zt.with_token").to_string()
+                    } else {
+                        t!("networks.zt.without_token").to_string()
+                    },
+                ));
+            }
+            ui::card(cx)
+                .p_4()
+                .gap_2()
+                .child(
+                    div()
+                        .font_semibold()
+                        .child(t!("networks.detail.configuration")),
+                )
+                .children(lines.into_iter().map(|(k, v)| {
+                    h_flex()
+                        .gap_2()
+                        .text_sm()
+                        .child(
+                            div()
+                                .w(px(150.))
+                                .flex_shrink_0()
+                                .text_color(theme.muted_foreground)
+                                .child(k),
+                        )
+                        .child(div().min_w_0().child(v))
+                }))
+        });
+
         // Hosts that use it.
         let hosts_card = ui::card(cx)
             .p_4()
@@ -1850,8 +2091,8 @@ impl NetworksView {
                 ),
             );
 
-        // Devices of the network, to add hosts at.
-        let peers_card = (editable && available && !tailnet).then(|| {
+        // Devices of the network, to add hosts at (WireGuard).
+        let peers_card = (editable && available && !tailnet && !zerotier).then(|| {
             let peers = self
                 .peers
                 .as_ref()
@@ -1972,9 +2213,9 @@ impl NetworksView {
                 })
         });
 
-        // Tailscale: the tailnet's devices the server's node sees, to add
-        // as hosts by their MagicDNS name (marked once added).
-        let devices_card = (editable && available && tailnet).then(|| {
+        // Tailscale / ZeroTier: devices/members the server sees, to add as
+        // hosts (marked once added).
+        let devices_card = (editable && available && (tailnet || zerotier)).then(|| {
             let peers = self
                 .peers
                 .as_ref()
@@ -2005,7 +2246,11 @@ impl NetworksView {
                             div()
                                 .flex_1()
                                 .font_semibold()
-                                .child(t!("networks.ts.devices.title")),
+                                .child(if zerotier {
+                                    t!("networks.zt.members.title")
+                                } else {
+                                    t!("networks.ts.devices.title")
+                                }),
                         )
                         .when(fresh.len() > 1, |this| {
                             let n = fresh.len();
@@ -2200,6 +2445,7 @@ impl NetworksView {
             .children(key_card)
             .children(config_card)
             .children(tailscale_card)
+            .children(zerotier_card)
             .child(hosts_card)
             .children(peers_card)
             .children(devices_card)
@@ -2383,6 +2629,8 @@ struct NetworkForm {
     destination: Option<ChoiceState<usize>>,
     /// Accounts whose server joins Tailscale networks.
     tailscale_accounts: Vec<Id>,
+    /// Accounts whose server joins ZeroTier networks.
+    zerotier_accounts: Vec<Id>,
     kind: NetworkKind,
     name: Entity<InputState>,
     description: Entity<InputState>,
@@ -2404,6 +2652,11 @@ struct NetworkForm {
     ts_ephemeral: Option<bool>,
     /// The switch, once the user changed it.
     ts_ephemeral_set: Option<bool>,
+    // ZeroTier.
+    zt_network_id: Entity<InputState>,
+    zt_central_url: Entity<InputState>,
+    zt_token: Entity<InputState>,
+    zt_token_mode: TsKeyMode,
     /// Editing a network of an end-to-end encrypted vault.
     editing_e2ee: bool,
     _subs: Vec<Subscription>,
@@ -2430,6 +2683,11 @@ impl NetworkForm {
             .network_accounts()
             .into_iter()
             .filter(|a| m.network_kind_supported(*a, &NetworkKind::Tailscale))
+            .collect();
+        let zerotier_accounts: Vec<Id> = m
+            .network_accounts()
+            .into_iter()
+            .filter(|a| m.network_kind_supported(*a, &NetworkKind::Zerotier))
             .collect();
         let mut destinations = Vec::new();
         let mut choices = Vec::new();
@@ -2520,6 +2778,21 @@ impl NetworkForm {
                 .placeholder("tag:termoak")
                 .default_value(ts.tags.join(", "))
         });
+        let zt = net
+            .as_ref()
+            .and_then(|n| n.zerotier.clone())
+            .unwrap_or_default();
+        let zt_network_id = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("8056c2e21c000001")
+                .default_value(zt.network_id.clone())
+        });
+        let zt_central_url = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("https://api.zerotier.com")
+                .default_value(zt.central_url.clone().unwrap_or_default())
+        });
+        let zt_token = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("…"));
         let kind = net
             .as_ref()
             .map(|n| n.kind.clone())
@@ -2529,8 +2802,13 @@ impl NetworkForm {
             (Some(_), None) => TsKeyMode::Keep,
             (None, None) => TsKeyMode::New,
         };
+        let zt_token_mode = ts_key_mode;
         if key_mode == Some(TsKeyMode::New) {
-            ui::focus_later(&ts_key, window, cx);
+            if kind == NetworkKind::Zerotier {
+                ui::focus_later(&zt_token, window, cx);
+            } else {
+                ui::focus_later(&ts_key, window, cx);
+            }
         } else {
             ui::focus_later(&name, window, cx);
         }
@@ -2551,6 +2829,7 @@ impl NetworkForm {
             destinations,
             destination,
             tailscale_accounts,
+            zerotier_accounts,
             kind,
             name,
             description,
@@ -2566,6 +2845,10 @@ impl NetworkForm {
             ts_tags,
             ts_ephemeral: ts.ephemeral,
             ts_ephemeral_set: None,
+            zt_network_id,
+            zt_central_url,
+            zt_token,
+            zt_token_mode,
             editing_e2ee,
             _subs: subs,
         };
@@ -2686,6 +2969,9 @@ impl NetworkForm {
         if self.kind == NetworkKind::Tailscale {
             return self.plan_tailscale(account, vault, network, cx);
         }
+        if self.kind == NetworkKind::Zerotier {
+            return self.plan_zerotier(account, vault, network, cx);
+        }
         self.reparse(cx);
         let parsed = match self.parsed.clone() {
             Some(Ok(c)) => c,
@@ -2770,6 +3056,55 @@ impl NetworkForm {
                 ..Default::default()
             }),
             clear_secret: self.ts_key_mode == TsKeyMode::Remove,
+            generate: false,
+            replace: false,
+        })
+    }
+
+    fn plan_zerotier(
+        &mut self,
+        account: Id,
+        vault: Option<Id>,
+        mut network: Network,
+        cx: &mut Context<Self>,
+    ) -> Result<SavePlan, String> {
+        if !self.zerotier_accounts.contains(&account) {
+            return Err(t!("networks.zt.unsupported").to_string());
+        }
+        let network_id = self
+            .zt_network_id
+            .read(cx)
+            .value()
+            .trim()
+            .to_ascii_lowercase();
+        let central_url = self
+            .zt_central_url
+            .read(cx)
+            .value()
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        let config = termoak_core::model::ZerotierConfig {
+            network_id,
+            central_url: Some(central_url).filter(|u| !u.is_empty()),
+        };
+        let token = self.zt_token.read(cx).value().trim().to_string();
+        let new_token = self.zt_token_mode == TsKeyMode::New && !token.is_empty();
+        if self.zt_token_mode == TsKeyMode::New && token.is_empty() && self.editing.is_some() {
+            return Err(t!("networks.zt.error.token_missing").to_string());
+        }
+        networks::zerotier_problem(&config, new_token.then_some(token.as_str()))?;
+        network.kind = NetworkKind::Zerotier;
+        network.zerotier = Some(config);
+        Ok(SavePlan {
+            account,
+            vault,
+            network,
+            secret: new_token.then(|| NetworkSecret {
+                api_token: Some(token),
+                ..Default::default()
+            }),
+            clear_secret: self.zt_token_mode == TsKeyMode::Remove,
             generate: false,
             replace: false,
         })
@@ -3069,6 +3404,121 @@ impl NetworkForm {
             )
             .into_any_element()
     }
+
+    fn render_zerotier(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let editing = self.editing.is_some();
+        let has_secret = self.editing.as_ref().is_some_and(|r| r.has_secret);
+        let token_mode = self.zt_token_mode;
+        let theme = cx.theme();
+        let toggle = |id: &'static str, label: SharedString, on: bool| {
+            Button::new(id)
+                .small()
+                .label(label)
+                .map(|b| if on { b.primary() } else { b.ghost() })
+        };
+        let modes: Vec<(TsKeyMode, &'static str, SharedString)> = if !editing {
+            Vec::new()
+        } else if has_secret {
+            vec![
+                (
+                    TsKeyMode::Keep,
+                    "zt-tok-keep",
+                    t!("networks.zt.form.token_keep"),
+                ),
+                (
+                    TsKeyMode::New,
+                    "zt-tok-new",
+                    t!("networks.zt.form.token_new"),
+                ),
+                (
+                    TsKeyMode::Remove,
+                    "zt-tok-remove",
+                    t!("networks.zt.form.token_remove"),
+                ),
+            ]
+        } else {
+            vec![
+                (
+                    TsKeyMode::Keep,
+                    "zt-tok-none",
+                    t!("networks.zt.form.token_none"),
+                ),
+                (
+                    TsKeyMode::New,
+                    "zt-tok-add",
+                    t!("networks.zt.form.token_add"),
+                ),
+            ]
+        };
+        let mode_hint = match (token_mode, has_secret) {
+            (TsKeyMode::Keep, true) => t!("networks.zt.form.token_keep_hint"),
+            (TsKeyMode::Keep, false) => t!("networks.zt.form.token_none_hint"),
+            (TsKeyMode::Remove, _) => t!("networks.zt.form.token_remove_hint"),
+            (TsKeyMode::New, _) => t!("networks.zt.form.token_new_hint"),
+        };
+        v_flex()
+            .gap_3()
+            .child(ui::field_with_hint(
+                t!("networks.zt.form.network_id"),
+                Input::new(&self.zt_network_id),
+                t!("networks.zt.form.network_id_hint"),
+                cx,
+            ))
+            .when(!modes.is_empty(), |this| {
+                this.child(
+                    ui::field(
+                        t!("networks.zt.form.token"),
+                        h_flex().gap_2().flex_wrap().children(modes.into_iter().map(
+                            |(mode, id, label)| {
+                                toggle(id, label, token_mode == mode).on_click(cx.listener(
+                                    move |this, _: &ClickEvent, window, cx| {
+                                        this.zt_token_mode = mode;
+                                        if mode == TsKeyMode::New {
+                                            this.zt_token.update(cx, |k, cx| k.focus(window, cx));
+                                        }
+                                        cx.notify();
+                                    },
+                                ))
+                            },
+                        )),
+                        cx,
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(mode_hint),
+                    ),
+                )
+            })
+            .when(token_mode == TsKeyMode::New, |this| {
+                this.child(ui::field_with_hint(
+                    if editing {
+                        t!("networks.zt.form.token_new_label")
+                    } else {
+                        t!("networks.zt.form.token_optional")
+                    },
+                    Input::new(&self.zt_token).mask_toggle(),
+                    t!("networks.zt.form.token_hint"),
+                    cx,
+                ))
+            })
+            .child(
+                div()
+                    .pt_1()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(theme.muted_foreground)
+                    .child(t!("networks.ts.form.advanced")),
+            )
+            .child(ui::field_with_hint(
+                t!("networks.zt.form.central_url"),
+                Input::new(&self.zt_central_url),
+                t!("networks.zt.form.central_url_hint"),
+                cx,
+            ))
+            .into_any_element()
+    }
 }
 
 impl Render for NetworkForm {
@@ -3076,8 +3526,11 @@ impl Render for NetworkForm {
         let editing = self.editing.is_some();
         let kind = self.kind.clone();
         let tailscale_ok = !self.tailscale_accounts.is_empty();
+        let zerotier_ok = !self.zerotier_accounts.is_empty();
         let body = if kind == NetworkKind::Tailscale {
             self.render_tailscale(cx)
+        } else if kind == NetworkKind::Zerotier {
+            self.render_zerotier(cx)
         } else {
             self.render_wireguard(cx)
         };
@@ -3151,16 +3604,24 @@ impl Render for NetworkForm {
                                 },
                             )),
                         )
-                        .child(kind_button(
-                            "kind-zerotier",
-                            "ZeroTier".into(),
-                            false,
-                            false,
-                        ))
-                        .child(ui::pill(
-                            t!("networks.form.zerotier_soon"),
-                            theme.muted_foreground,
-                        )),
+                        .child(
+                            kind_button(
+                                "kind-zerotier",
+                                if zerotier_ok {
+                                    "ZeroTier".into()
+                                } else {
+                                    t!("networks.form.kind_unavailable", kind = "ZeroTier")
+                                },
+                                kind == NetworkKind::Zerotier,
+                                zerotier_ok,
+                            )
+                            .on_click(cx.listener(
+                                |this, _: &ClickEvent, _, cx| {
+                                    this.kind = NetworkKind::Zerotier;
+                                    cx.notify();
+                                },
+                            )),
+                        ),
                     cx,
                 ))
             })
