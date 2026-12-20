@@ -8447,7 +8447,7 @@ dependencies = [
 [[package]]
 name = "termoak-ai"
 version = "0.8.0-next.1"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.2#60a7cc89e8eab7133af5adc7a160cc60f6158d36"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.4#aaf17e80243edd013ac02982d6dbe06c36ed52b2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -8473,7 +8473,7 @@ dependencies = [
 [[package]]
 name = "termoak-client"
 version = "0.8.0-next.1"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.2#60a7cc89e8eab7133af5adc7a160cc60f6158d36"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.4#aaf17e80243edd013ac02982d6dbe06c36ed52b2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -8504,7 +8504,7 @@ dependencies = [
 [[package]]
 name = "termoak-core"
 version = "0.8.0-next.1"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.2#60a7cc89e8eab7133af5adc7a160cc60f6158d36"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.4#aaf17e80243edd013ac02982d6dbe06c36ed52b2"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -8535,7 +8535,7 @@ dependencies = [
 
 [[package]]
 name = "termoak-desktop"
-version = "0.8.0-next.2"
+version = "0.8.0-next.3"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -8588,7 +8588,7 @@ dependencies = [
 [[package]]
 name = "termoak-ssh"
 version = "0.8.0-next.1"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.2#60a7cc89e8eab7133af5adc7a160cc60f6158d36"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.4#aaf17e80243edd013ac02982d6dbe06c36ed52b2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -8612,7 +8612,7 @@ dependencies = [
 [[package]]
 name = "termoak-update"
 version = "0.8.0-next.1"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.2#60a7cc89e8eab7133af5adc7a160cc60f6158d36"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.4#aaf17e80243edd013ac02982d6dbe06c36ed52b2"
 dependencies = [
  "base64 0.22.1",
  "chrono",

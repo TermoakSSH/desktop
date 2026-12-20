@@ -2984,6 +2984,18 @@ impl Render for HostsView {
                                 super::import_export::menu(menu, model.clone())
                             })
                     })
+                    .when(self.model.read(cx).logged_in(), |this| {
+                        let model = self.model.clone();
+                        this.child(
+                            Button::new("cloud-sync")
+                                .icon(ui::icon(IconName::Cloud))
+                                .label(t!("cloud.short"))
+                                .tooltip(t!("cloud.title"))
+                                .on_click(move |_: &ClickEvent, window, cx| {
+                                    super::cloud::open_cloud_sync_dialog(model.clone(), window, cx);
+                                }),
+                        )
+                    })
                     .child(
                         Button::new("new-group")
                             .icon(ui::icon(IconName::FolderPlus))

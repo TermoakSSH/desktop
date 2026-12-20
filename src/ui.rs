@@ -97,6 +97,31 @@ pub fn open_form_dialog(
     });
 }
 
+/// Modal info/tool dialog with a Close button.
+pub fn open_info_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    title: impl Into<SharedString>,
+    width: f32,
+    body: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+) {
+    let title = title.into();
+    let body = Rc::new(body);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        dialog
+            .title(title.clone())
+            .w(px(width))
+            .child(body(window, cx))
+            .footer(
+                h_flex().w_full().justify_end().child(
+                    Button::new("dialog-close")
+                        .label(t!("common.close"))
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                ),
+            )
+    });
+}
+
 /// Focuses a field when the current cycle ends (e.g. after opening a
 /// dialog, which takes the focus when it opens).
 pub fn focus_later<T: Focusable + 'static>(entity: &Entity<T>, window: &mut Window, cx: &mut App) {
