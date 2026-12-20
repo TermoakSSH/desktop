@@ -64,18 +64,12 @@ modules:
     sources:
       - type: git
         url: https://github.com/TermoakSSH/desktop.git
-        tag: desktop-v0.6.0
-        commit: cbb11329fd53866cc9d988d294f56a01c0e874aa
+        tag: desktop-v0.7.0
+        commit: a9dcb345dc526f6caad435d033e95480d6b00f07
         # Flathub's external data checker opens a PR for new tags.
         x-checker-data:
           type: git
           tag-pattern: ^desktop-v([\d.]+)$
       # Crates of Cargo.lock (flatpak-builder-tools' flatpak-cargo-generator).
       - cargo-sources.json
-      # Flatpak support that 0.6.0 does not have yet (updater off in the
-      # sandbox, host shell, --version, the desktop entry, AppStream metadata
-      # and icons in assets/linux/), from the main branch. Drop it with the
-      # next release.
-      - type: patch
-        path: patches/desktop-v0.6.0-flatpak.patch
         use-git: true

@@ -2,8 +2,8 @@
     {
         "type": "git",
         "url": "https://github.com/termoakssh/core",
-        "commit": "d05ab0283128295f1373fa2132afb6148125473e",
-        "dest": "flatpak-cargo/git/core-d05ab02"
+        "commit": "12b6b230b2866eb411322ee9a3610f1d8be9b16c",
+        "dest": "flatpak-cargo/git/core-12b6b23"
     },
     {
         "type": "archive",
@@ -484,6 +484,45 @@
         "type": "inline",
         "contents": "{\"package\": \"fb8421aaa9644a5faf26735f258b669b15f063313ef8f8e2bdb28912a1a6f111\", \"files\": {}}",
         "dest": "cargo/vendor/ashpd-0.13.13",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/asn1-rs/asn1-rs-0.7.2.crate",
+        "sha256": "b7f43a50ac4fdca5df8e885c21b835997f0a1cdee65494a6847694a98652d9d8",
+        "dest": "cargo/vendor/asn1-rs-0.7.2"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"b7f43a50ac4fdca5df8e885c21b835997f0a1cdee65494a6847694a98652d9d8\", \"files\": {}}",
+        "dest": "cargo/vendor/asn1-rs-0.7.2",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/asn1-rs-derive/asn1-rs-derive-0.6.0.crate",
+        "sha256": "3109e49b1e4909e9db6515a30c633684d68cdeaa252f215214cb4fa1a5bfee2c",
+        "dest": "cargo/vendor/asn1-rs-derive-0.6.0"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"3109e49b1e4909e9db6515a30c633684d68cdeaa252f215214cb4fa1a5bfee2c\", \"files\": {}}",
+        "dest": "cargo/vendor/asn1-rs-derive-0.6.0",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/asn1-rs-impl/asn1-rs-impl-0.2.0.crate",
+        "sha256": "7b18050c2cd6fe86c3a76584ef5e0baf286d038cda203eb6223df2cc413565f7",
+        "dest": "cargo/vendor/asn1-rs-impl-0.2.0"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"7b18050c2cd6fe86c3a76584ef5e0baf286d038cda203eb6223df2cc413565f7\", \"files\": {}}",
+        "dest": "cargo/vendor/asn1-rs-impl-0.2.0",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -1399,6 +1438,45 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/ciborium/ciborium-0.2.2.crate",
+        "sha256": "42e69ffd6f0917f5c029256a24d0161db17cea3997d185db0d35926308770f0e",
+        "dest": "cargo/vendor/ciborium-0.2.2"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"42e69ffd6f0917f5c029256a24d0161db17cea3997d185db0d35926308770f0e\", \"files\": {}}",
+        "dest": "cargo/vendor/ciborium-0.2.2",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/ciborium-io/ciborium-io-0.2.2.crate",
+        "sha256": "05afea1e0a06c9be33d539b876f1ce3692f4afea2cb41f740e7743225ed1c757",
+        "dest": "cargo/vendor/ciborium-io-0.2.2"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"05afea1e0a06c9be33d539b876f1ce3692f4afea2cb41f740e7743225ed1c757\", \"files\": {}}",
+        "dest": "cargo/vendor/ciborium-io-0.2.2",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/ciborium-ll/ciborium-ll-0.2.2.crate",
+        "sha256": "57663b653d948a338bfb3eeba9bb2fd5fcfaecb9e199e87e1eda4d9e8b240fd9",
+        "dest": "cargo/vendor/ciborium-ll-0.2.2"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"57663b653d948a338bfb3eeba9bb2fd5fcfaecb9e199e87e1eda4d9e8b240fd9\", \"files\": {}}",
+        "dest": "cargo/vendor/ciborium-ll-0.2.2",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/cipher/cipher-0.4.4.crate",
         "sha256": "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad",
         "dest": "cargo/vendor/cipher-0.4.4"
@@ -2062,6 +2140,19 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/ctap-hid-fido2/ctap-hid-fido2-3.6.0.crate",
+        "sha256": "73e2cee48715b2a8fae3739aeb8433817051a6772562ba67f9b631fc833eb793",
+        "dest": "cargo/vendor/ctap-hid-fido2-3.6.0"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"73e2cee48715b2a8fae3739aeb8433817051a6772562ba67f9b631fc833eb793\", \"files\": {}}",
+        "dest": "cargo/vendor/ctap-hid-fido2-3.6.0",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/ctor/ctor-1.0.13.crate",
         "sha256": "914a755b7c2d4af2bdcff7ce1739e2db9a1b81a9b07123d8015786ae03c0980d",
         "dest": "cargo/vendor/ctor-1.0.13"
@@ -2252,6 +2343,19 @@
         "type": "inline",
         "contents": "{\"package\": \"a878c850e9e421b20262e9b41f9c860e4785fa07541c266b62ff9d1ef998a80a\", \"files\": {}}",
         "dest": "cargo/vendor/der-0.8.2",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/der-parser/der-parser-10.0.0.crate",
+        "sha256": "07da5016415d5a3c4dd39b11ed26f915f52fc4e0dc197d87908bc916e51bc1a6",
+        "dest": "cargo/vendor/der-parser-10.0.0"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"07da5016415d5a3c4dd39b11ed26f915f52fc4e0dc197d87908bc916e51bc1a6\", \"files\": {}}",
+        "dest": "cargo/vendor/der-parser-10.0.0",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -4254,6 +4358,19 @@
         "type": "inline",
         "contents": "{\"package\": \"dfa686283ad6dd069f105e5ab091b04c62850d3e4cf5d67debad1933f55023df\", \"files\": {}}",
         "dest": "cargo/vendor/hexf-parse-0.2.1",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/hidapi/hidapi-2.6.7.crate",
+        "sha256": "818c0e1d27887aaf76fe737042e27a66b796a7b099e6d2e1a72d106c2dff3fa6",
+        "dest": "cargo/vendor/hidapi-2.6.7"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"818c0e1d27887aaf76fe737042e27a66b796a7b099e6d2e1a72d106c2dff3fa6\", \"files\": {}}",
+        "dest": "cargo/vendor/hidapi-2.6.7",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -6612,6 +6729,19 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/oid-registry/oid-registry-0.8.1.crate",
+        "sha256": "12f40cff3dde1b6087cc5d5f5d4d65712f34016a03ed60e9c08dcc392736b5b7",
+        "dest": "cargo/vendor/oid-registry-0.8.1"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"12f40cff3dde1b6087cc5d5f5d4d65712f34016a03ed60e9c08dcc392736b5b7\", \"files\": {}}",
+        "dest": "cargo/vendor/oid-registry-0.8.1",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/once_cell/once_cell-1.21.4.crate",
         "sha256": "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50",
         "dest": "cargo/vendor/once_cell-1.21.4"
@@ -6750,6 +6880,19 @@
         "type": "inline",
         "contents": "{\"package\": \"4ad64cc32c2dc466317c12ee5853e61f159f9eab1fe7efade0395dc2e7b43449\", \"files\": {}}",
         "dest": "cargo/vendor/p521-0.14.0",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/pad/pad-0.1.6.crate",
+        "sha256": "d2ad9b889f1b12e0b9ee24db044b5129150d5eada288edc800f789928dc8c0e3",
+        "dest": "cargo/vendor/pad-0.1.6"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"d2ad9b889f1b12e0b9ee24db044b5129150d5eada288edc800f789928dc8c0e3\", \"files\": {}}",
+        "dest": "cargo/vendor/pad-0.1.6",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -8367,6 +8510,19 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/rusticata-macros/rusticata-macros-4.1.0.crate",
+        "sha256": "faf0c4a6ece9950b9abdb62b1cfcf2a68b3b67a10ba445b3bb85be2a293d0632",
+        "dest": "cargo/vendor/rusticata-macros-4.1.0"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"faf0c4a6ece9950b9abdb62b1cfcf2a68b3b67a10ba445b3bb85be2a293d0632\", \"files\": {}}",
+        "dest": "cargo/vendor/rusticata-macros-4.1.0",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/rustix/rustix-1.1.5.crate",
         "sha256": "891efababe418670775f199f0d233d84843c227a0949a883ce15b37c78d6629d",
         "dest": "cargo/vendor/rustix-1.1.5"
@@ -9771,6 +9927,19 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/synstructure/synstructure-0.13.2.crate",
+        "sha256": "728a70f3dbaf5bab7f0c4b1ac8d7ae5ea60a4b5549c8a5914361c99147a709d2",
+        "dest": "cargo/vendor/synstructure-0.13.2"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"728a70f3dbaf5bab7f0c4b1ac8d7ae5ea60a4b5549c8a5914361c99147a709d2\", \"files\": {}}",
+        "dest": "cargo/vendor/synstructure-0.13.2",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/synstructure/synstructure-0.14.0.crate",
         "sha256": "901704edd0dfe137f1987838ee4f259e4e063c31371bdb423f7ae38ec6f77f02",
         "dest": "cargo/vendor/synstructure-0.14.0"
@@ -9927,12 +10096,12 @@
     {
         "type": "shell",
         "commands": [
-            "cp -r --reflink=auto \"flatpak-cargo/git/core-d05ab02/crates/termoak-ai\" \"cargo/vendor/termoak-ai\""
+            "cp -r --reflink=auto \"flatpak-cargo/git/core-12b6b23/crates/termoak-ai\" \"cargo/vendor/termoak-ai\""
         ]
     },
     {
         "type": "inline",
-        "contents": "[package]\nname = \"termoak-ai\"\ndescription = \"Termoak AI engine: multi-provider (Claude, OpenAI, Codex, OpenCode Go, local), agent with SSH tools, background tasks and MCP\"\nversion = \"0.6.0\"\nedition = \"2024\"\nrust-version = \"1.89\"\nauthors = [\"Oihalitz <oihalitz@ohz.es>\"]\nrepository = \"https://github.com/TermoakSSH/core\"\npublish = false\n\n[dependencies]\nfutures = \"0.3\"\nbytes = \"1\"\nasync-trait = \"0.1\"\nserde_json = \"1\"\nthiserror = \"2\"\ntracing = \"0.1\"\nurl = \"2\"\nparking_lot = \"0.12\"\nbase64 = \"0.22\"\n[dependencies.termoak-core]\npath = \"crates/termoak-core\"\n\n[dependencies.termoak-ssh]\npath = \"crates/termoak-ssh\"\n\n[dependencies.tokio]\nversion = \"1.53\"\nfeatures = [\"full\"]\n\n[dependencies.tokio-util]\nversion = \"0.7\"\nfeatures = [\"io\", \"codec\"]\n\n[dependencies.serde]\nversion = \"1\"\nfeatures = [\"derive\"]\n\n[dependencies.reqwest]\nversion = \"0.12\"\ndefault-features = false\nfeatures = [\"json\", \"stream\", \"rustls-tls\", \"gzip\", \"http2\"]\n\n[dependencies.uuid]\nversion = \"1\"\nfeatures = [\"v4\", \"v7\", \"serde\"]\n\n[dependencies.chrono]\nversion = \"0.4\"\nfeatures = [\"serde\"]\n\n[dependencies.zeroize]\nversion = \"1\"\nfeatures = [\"derive\"]\n\n[dependencies.portable-pty]\nversion = \"0.9\"\noptional = true\n\n[features]\npty = [\"dep:portable-pty\"]\n\n[dev-dependencies.axum]\nversion = \"0.8\"\nfeatures = [\"ws\", \"macros\"]\n",
+        "contents": "[package]\nname = \"termoak-ai\"\ndescription = \"Termoak AI engine: multi-provider (Claude, OpenAI, Codex, OpenCode Go, local), agent with SSH tools, background tasks and MCP\"\nversion = \"0.7.0\"\nedition = \"2024\"\nrust-version = \"1.89\"\nauthors = [\"Oihalitz <oihalitz@ohz.es>\"]\nrepository = \"https://github.com/TermoakSSH/core\"\npublish = false\n\n[dependencies]\nfutures = \"0.3\"\nbytes = \"1\"\nasync-trait = \"0.1\"\nserde_json = \"1\"\nthiserror = \"2\"\ntracing = \"0.1\"\nurl = \"2\"\nparking_lot = \"0.12\"\nbase64 = \"0.22\"\n[dependencies.termoak-core]\npath = \"crates/termoak-core\"\n\n[dependencies.termoak-ssh]\npath = \"crates/termoak-ssh\"\n\n[dependencies.tokio]\nversion = \"1.53\"\nfeatures = [\"full\"]\n\n[dependencies.tokio-util]\nversion = \"0.7\"\nfeatures = [\"io\", \"codec\"]\n\n[dependencies.serde]\nversion = \"1\"\nfeatures = [\"derive\"]\n\n[dependencies.reqwest]\nversion = \"0.12\"\ndefault-features = false\nfeatures = [\"json\", \"stream\", \"rustls-tls\", \"gzip\", \"http2\"]\n\n[dependencies.uuid]\nversion = \"1\"\nfeatures = [\"v4\", \"v7\", \"serde\"]\n\n[dependencies.chrono]\nversion = \"0.4\"\nfeatures = [\"serde\"]\n\n[dependencies.zeroize]\nversion = \"1\"\nfeatures = [\"derive\"]\n\n[dependencies.portable-pty]\nversion = \"0.9\"\noptional = true\n\n[features]\npty = [\"dep:portable-pty\"]\n\n[dev-dependencies.axum]\nversion = \"0.8\"\nfeatures = [\"ws\", \"macros\"]\n",
         "dest": "cargo/vendor/termoak-ai",
         "dest-filename": "Cargo.toml"
     },
@@ -9945,12 +10114,12 @@
     {
         "type": "shell",
         "commands": [
-            "cp -r --reflink=auto \"flatpak-cargo/git/core-d05ab02/crates/termoak-client\" \"cargo/vendor/termoak-client\""
+            "cp -r --reflink=auto \"flatpak-cargo/git/core-12b6b23/crates/termoak-client\" \"cargo/vendor/termoak-client\""
         ]
     },
     {
         "type": "inline",
-        "contents": "[package]\nname = \"termoak-client\"\ndescription = \"Termoak client: server API, sync, remote terminals, relay and local vault\"\nversion = \"0.6.0\"\nedition = \"2024\"\nrust-version = \"1.89\"\nauthors = [\"Oihalitz <oihalitz@ohz.es>\"]\nrepository = \"https://github.com/TermoakSSH/core\"\npublish = false\n\n[features]\ndefault = [\"os-keyring\"]\nos-keyring = [\"dep:keyring\"]\n\n[dependencies]\nfutures = \"0.3\"\nbytes = \"1\"\nserde_json = \"1\"\nthiserror = \"2\"\ntracing = \"0.1\"\nurl = \"2\"\nparking_lot = \"0.12\"\nbase64 = \"0.22\"\ndirectories = \"6\"\n[dependencies.termoak-core]\npath = \"crates/termoak-core\"\n\n[dependencies.termoak-ssh]\npath = \"crates/termoak-ssh\"\n\n[dependencies.tokio]\nversion = \"1.53\"\nfeatures = [\"full\"]\n\n[dependencies.tokio-util]\nversion = \"0.7\"\nfeatures = [\"io\", \"codec\"]\n\n[dependencies.serde]\nversion = \"1\"\nfeatures = [\"derive\"]\n\n[dependencies.reqwest]\nversion = \"0.12\"\ndefault-features = false\nfeatures = [\"json\", \"stream\", \"rustls-tls\", \"gzip\", \"http2\"]\n\n[dependencies.uuid]\nversion = \"1\"\nfeatures = [\"v4\", \"v7\", \"serde\"]\n\n[dependencies.tokio-tungstenite]\nversion = \"0.28\"\nfeatures = [\"rustls-tls-native-roots\", \"rustls-tls-webpki-roots\"]\n\n[dependencies.zeroize]\nversion = \"1\"\nfeatures = [\"derive\"]\n\n[dependencies.rusqlite]\nversion = \"0.37\"\nfeatures = [\"bundled\"]\n\n[dependencies.keyring]\noptional = true\nversion = \"3\"\nfeatures = [\"apple-native\", \"windows-native\", \"async-secret-service\", \"crypto-rust\", \"tokio\"]\n\n[dev-dependencies]\ntempfile = \"3\"\n",
+        "contents": "[package]\nname = \"termoak-client\"\ndescription = \"Termoak client: server API, sync, remote terminals, relay and local vault\"\nversion = \"0.7.0\"\nedition = \"2024\"\nrust-version = \"1.89\"\nauthors = [\"Oihalitz <oihalitz@ohz.es>\"]\nrepository = \"https://github.com/TermoakSSH/core\"\npublish = false\n\n[features]\ndefault = [\"os-keyring\"]\nos-keyring = [\"dep:keyring\"]\n\n[dependencies]\nfutures = \"0.3\"\nasync-trait = \"0.1\"\nbytes = \"1\"\nserde_json = \"1\"\nthiserror = \"2\"\ntracing = \"0.1\"\nurl = \"2\"\nparking_lot = \"0.12\"\nbase64 = \"0.22\"\ndirectories = \"6\"\nroxmltree = \"0.21\"\n[dependencies.termoak-core]\npath = \"crates/termoak-core\"\n\n[dependencies.termoak-ssh]\npath = \"crates/termoak-ssh\"\n\n[dependencies.tokio]\nversion = \"1.53\"\nfeatures = [\"full\"]\n\n[dependencies.tokio-util]\nversion = \"0.7\"\nfeatures = [\"io\", \"codec\"]\n\n[dependencies.serde]\nversion = \"1\"\nfeatures = [\"derive\"]\n\n[dependencies.reqwest]\nversion = \"0.12\"\ndefault-features = false\nfeatures = [\"json\", \"stream\", \"rustls-tls\", \"gzip\", \"http2\"]\n\n[dependencies.uuid]\nversion = \"1\"\nfeatures = [\"v4\", \"v7\", \"serde\"]\n\n[dependencies.tokio-tungstenite]\nversion = \"0.28\"\nfeatures = [\"rustls-tls-native-roots\", \"rustls-tls-webpki-roots\"]\n\n[dependencies.zeroize]\nversion = \"1\"\nfeatures = [\"derive\"]\n\n[dependencies.rusqlite]\nversion = \"0.37\"\nfeatures = [\"bundled\"]\n\n[dependencies.chrono]\nversion = \"0.4\"\nfeatures = [\"serde\"]\n\n[dependencies.keyring]\noptional = true\nversion = \"3\"\nfeatures = [\"apple-native\", \"windows-native\", \"async-secret-service\", \"crypto-rust\", \"tokio\"]\n\n[target.\"cfg(windows)\".dependencies]\nwinreg = \"0.55\"\n\n[dev-dependencies]\ntempfile = \"3\"\n",
         "dest": "cargo/vendor/termoak-client",
         "dest-filename": "Cargo.toml"
     },
@@ -9963,12 +10132,12 @@
     {
         "type": "shell",
         "commands": [
-            "cp -r --reflink=auto \"flatpak-cargo/git/core-d05ab02/crates/termoak-core\" \"cargo/vendor/termoak-core\""
+            "cp -r --reflink=auto \"flatpak-cargo/git/core-12b6b23/crates/termoak-core\" \"cargo/vendor/termoak-core\""
         ]
     },
     {
         "type": "inline",
-        "contents": "[package]\nname = \"termoak-core\"\nversion = \"0.6.0\"\nedition = \"2024\"\nrust-version = \"1.89\"\nauthors = [\"Oihalitz <oihalitz@ohz.es>\"]\nrepository = \"https://github.com/TermoakSSH/core\"\npublish = false\n\n[dependencies]\nserde_json = \"1\"\nthiserror = \"2\"\nbase64 = \"0.22\"\nhex = \"0.4\"\nparking_lot = \"0.12\"\ntracing = \"0.1\"\nchacha20poly1305 = \"0.11\"\nsha2 = \"0.11\"\nsha1 = \"0.11\"\nhmac = \"0.13\"\ndata-encoding = \"2\"\ngetrandom = \"0.4\"\n[dependencies.serde]\nversion = \"1\"\nfeatures = [\"derive\"]\n\n[dependencies.uuid]\nversion = \"1\"\nfeatures = [\"v4\", \"v7\", \"serde\"]\n\n[dependencies.chrono]\nversion = \"0.4\"\nfeatures = [\"serde\"]\n\n[dependencies.rusqlite]\nversion = \"0.37\"\nfeatures = [\"bundled\"]\n\n[dependencies.tokio]\nversion = \"1.53\"\nfeatures = [\"full\"]\n\n[dependencies.argon2]\nversion = \"0.6\"\nfeatures = [\"zeroize\"]\n\n[dependencies.qrcode]\nversion = \"0.14\"\ndefault-features = false\n\n[dependencies.zeroize]\nversion = \"1\"\nfeatures = [\"derive\"]\n\n[dependencies.utoipa]\noptional = true\nversion = \"5\"\nfeatures = [\"axum_extras\", \"chrono\", \"uuid\"]\n\n[features]\ndefault = []\nopenapi = [\"dep:utoipa\"]\n\n[dev-dependencies]\ntempfile = \"3\"\n",
+        "contents": "[package]\nname = \"termoak-core\"\nversion = \"0.7.0\"\nedition = \"2024\"\nrust-version = \"1.89\"\nauthors = [\"Oihalitz <oihalitz@ohz.es>\"]\nrepository = \"https://github.com/TermoakSSH/core\"\npublish = false\n\n[dependencies]\nserde_json = \"1\"\nthiserror = \"2\"\nbase64 = \"0.22\"\nhex = \"0.4\"\nparking_lot = \"0.12\"\ntracing = \"0.1\"\nchacha20poly1305 = \"0.11\"\nsha2 = \"0.11\"\nsha1 = \"0.11\"\nhmac = \"0.13\"\naes-gcm = \"0.11\"\nhkdf = \"0.13\"\nurl = \"2\"\ndata-encoding = \"2\"\ngetrandom = \"0.4\"\n[dependencies.serde]\nversion = \"1\"\nfeatures = [\"derive\"]\n\n[dependencies.uuid]\nversion = \"1\"\nfeatures = [\"v4\", \"v7\", \"serde\"]\n\n[dependencies.chrono]\nversion = \"0.4\"\nfeatures = [\"serde\"]\n\n[dependencies.rusqlite]\nversion = \"0.37\"\nfeatures = [\"bundled\"]\n\n[dependencies.tokio]\nversion = \"1.53\"\nfeatures = [\"full\"]\n\n[dependencies.argon2]\nversion = \"0.6\"\nfeatures = [\"zeroize\"]\n\n[dependencies.p256]\nversion = \"0.14\"\nfeatures = [\"ecdh\"]\n\n[dependencies.x25519-dalek]\nversion = \"2\"\nfeatures = [\"static_secrets\", \"zeroize\"]\n\n[dependencies.qrcode]\nversion = \"0.14\"\ndefault-features = false\n\n[dependencies.zeroize]\nversion = \"1\"\nfeatures = [\"derive\"]\n\n[dependencies.utoipa]\noptional = true\nversion = \"5\"\nfeatures = [\"axum_extras\", \"chrono\", \"uuid\"]\n\n[features]\ndefault = []\nopenapi = [\"dep:utoipa\"]\n\n[dev-dependencies]\ntempfile = \"3\"\n",
         "dest": "cargo/vendor/termoak-core",
         "dest-filename": "Cargo.toml"
     },
@@ -9981,12 +10150,12 @@
     {
         "type": "shell",
         "commands": [
-            "cp -r --reflink=auto \"flatpak-cargo/git/core-d05ab02/crates/termoak-ssh\" \"cargo/vendor/termoak-ssh\""
+            "cp -r --reflink=auto \"flatpak-cargo/git/core-12b6b23/crates/termoak-ssh\" \"cargo/vendor/termoak-ssh\""
         ]
     },
     {
         "type": "inline",
-        "contents": "[package]\nname = \"termoak-ssh\"\ndescription = \"Termoak SSH engine: terminal, exec, SFTP, tunnels, jump hosts and recording; Telnet terminal\"\nversion = \"0.6.0\"\nedition = \"2024\"\nrust-version = \"1.89\"\nauthors = [\"Oihalitz <oihalitz@ohz.es>\"]\nrepository = \"https://github.com/TermoakSSH/core\"\npublish = false\n\n[dependencies]\nrussh-sftp = \"3\"\nbase64 = \"0.22\"\nbytes = \"1\"\nfutures = \"0.3\"\nasync-trait = \"0.1\"\nthiserror = \"2\"\ntracing = \"0.1\"\nserde_json = \"1\"\nparking_lot = \"0.12\"\nrand = \"0.10\"\n[dependencies.termoak-core]\npath = \"crates/termoak-core\"\n\n[dependencies.russh]\nversion = \"0.63\"\ndefault-features = false\nfeatures = [\"flate2\", \"ring\", \"rsa\"]\n\n[dependencies.tokio]\nversion = \"1.53\"\nfeatures = [\"full\"]\n\n[dependencies.serde]\nversion = \"1\"\nfeatures = [\"derive\"]\n\n[dependencies.chrono]\nversion = \"0.4\"\nfeatures = [\"serde\"]\n\n[dependencies.zeroize]\nversion = \"1\"\nfeatures = [\"derive\"]\n\n[dev-dependencies]\ntempfile = \"3\"\n",
+        "contents": "[package]\nname = \"termoak-ssh\"\ndescription = \"Termoak SSH engine: terminal, exec, SFTP, tunnels, jump hosts and recording; Telnet terminal\"\nversion = \"0.7.0\"\nedition = \"2024\"\nrust-version = \"1.89\"\nauthors = [\"Oihalitz <oihalitz@ohz.es>\"]\nrepository = \"https://github.com/TermoakSSH/core\"\npublish = false\n\n[dependencies]\nrussh-sftp = \"3\"\nbase64 = \"0.22\"\nbytes = \"1\"\nfutures = \"0.3\"\nasync-trait = \"0.1\"\nthiserror = \"2\"\ntracing = \"0.1\"\nserde_json = \"1\"\nparking_lot = \"0.12\"\nrand = \"0.10\"\nsha2 = \"0.11\"\n[dependencies.termoak-core]\npath = \"crates/termoak-core\"\n\n[dependencies.russh]\nversion = \"0.63\"\ndefault-features = false\nfeatures = [\"flate2\", \"ring\", \"rsa\"]\n\n[dependencies.tokio]\nversion = \"1.53\"\nfeatures = [\"full\"]\n\n[dependencies.serde]\nversion = \"1\"\nfeatures = [\"derive\"]\n\n[dependencies.chrono]\nversion = \"0.4\"\nfeatures = [\"serde\"]\n\n[dependencies.zeroize]\nversion = \"1\"\nfeatures = [\"derive\"]\n\n[features]\nsoft-sk = []\n\n[dev-dependencies]\ntempfile = \"3\"\n\n[[test]]\nname = \"security_keys\"\nrequired-features = [\"soft-sk\"]\n",
         "dest": "cargo/vendor/termoak-ssh",
         "dest-filename": "Cargo.toml"
     },
@@ -9999,12 +10168,12 @@
     {
         "type": "shell",
         "commands": [
-            "cp -r --reflink=auto \"flatpak-cargo/git/core-d05ab02/crates/termoak-update\" \"cargo/vendor/termoak-update\""
+            "cp -r --reflink=auto \"flatpak-cargo/git/core-12b6b23/crates/termoak-update\" \"cargo/vendor/termoak-update\""
         ]
     },
     {
         "type": "inline",
-        "contents": "[package]\nname = \"termoak-update\"\ndescription = \"Signed automatic updates for Termoak (downloaded in the background, applied on restart)\"\nversion = \"0.6.0\"\nedition = \"2024\"\nrust-version = \"1.89\"\nauthors = [\"Oihalitz <oihalitz@ohz.es>\"]\nrepository = \"https://github.com/TermoakSSH/core\"\npublish = false\n\n[[bin]]\nname = \"termoak-release\"\npath = \"src/bin/release.rs\"\n\n[dependencies]\nfutures = \"0.3\"\nserde_json = \"1\"\nthiserror = \"2\"\ntracing = \"0.1\"\nbase64 = \"0.22\"\nhex = \"0.4\"\ned25519-dalek = \"2\"\nsemver = \"1\"\nself-replace = \"1\"\nflate2 = \"1\"\ntar = \"0.4\"\ngetrandom = \"0.4\"\n[dependencies.tokio]\nversion = \"1.53\"\nfeatures = [\"full\"]\n\n[dependencies.serde]\nversion = \"1\"\nfeatures = [\"derive\"]\n\n[dependencies.reqwest]\nversion = \"0.12\"\ndefault-features = false\nfeatures = [\"json\", \"stream\", \"rustls-tls\", \"gzip\", \"http2\"]\n\n[dependencies.sha2-10]\npackage = \"sha2\"\nversion = \"0.10\"\n\n[dependencies.clap]\nversion = \"4\"\nfeatures = [\"derive\", \"env\"]\n\n[dependencies.chrono]\nversion = \"0.4\"\nfeatures = [\"serde\"]\n\n[dev-dependencies]\ntempfile = \"3\"\n\n[dev-dependencies.axum]\nversion = \"0.8\"\nfeatures = [\"ws\", \"macros\"]\n",
+        "contents": "[package]\nname = \"termoak-update\"\ndescription = \"Signed automatic updates for Termoak (downloaded in the background, applied on restart)\"\nversion = \"0.7.0\"\nedition = \"2024\"\nrust-version = \"1.89\"\nauthors = [\"Oihalitz <oihalitz@ohz.es>\"]\nrepository = \"https://github.com/TermoakSSH/core\"\npublish = false\n\n[[bin]]\nname = \"termoak-release\"\npath = \"src/bin/release.rs\"\n\n[dependencies]\nfutures = \"0.3\"\nserde_json = \"1\"\nthiserror = \"2\"\ntracing = \"0.1\"\nbase64 = \"0.22\"\nhex = \"0.4\"\ned25519-dalek = \"2\"\nsemver = \"1\"\nself-replace = \"1\"\nflate2 = \"1\"\ntar = \"0.4\"\ngetrandom = \"0.4\"\n[dependencies.tokio]\nversion = \"1.53\"\nfeatures = [\"full\"]\n\n[dependencies.serde]\nversion = \"1\"\nfeatures = [\"derive\"]\n\n[dependencies.reqwest]\nversion = \"0.12\"\ndefault-features = false\nfeatures = [\"json\", \"stream\", \"rustls-tls\", \"gzip\", \"http2\"]\n\n[dependencies.sha2-10]\npackage = \"sha2\"\nversion = \"0.10\"\n\n[dependencies.clap]\nversion = \"4\"\nfeatures = [\"derive\", \"env\"]\n\n[dependencies.chrono]\nversion = \"0.4\"\nfeatures = [\"serde\"]\n\n[dev-dependencies]\ntempfile = \"3\"\n\n[dev-dependencies.axum]\nversion = \"0.8\"\nfeatures = [\"ws\", \"macros\"]\n",
         "dest": "cargo/vendor/termoak-update",
         "dest-filename": "Cargo.toml"
     },
@@ -10116,6 +10285,19 @@
         "type": "inline",
         "contents": "{\"package\": \"9e1c906769ad99c88eaa54e728060edef082f8e358ff32030cb7c7d315e81109\", \"files\": {}}",
         "dest": "cargo/vendor/time-core-0.1.9",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/time-macros/time-macros-0.2.32.crate",
+        "sha256": "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85",
+        "dest": "cargo/vendor/time-macros-0.2.32"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85\", \"files\": {}}",
+        "dest": "cargo/vendor/time-macros-0.2.32",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -10740,6 +10922,19 @@
         "type": "inline",
         "contents": "{\"package\": \"b1d386ff53b415b7fe27b50bb44679e2cc4660272694b7b6f3326d8480823a94\", \"files\": {}}",
         "dest": "cargo/vendor/unicode-vo-0.1.0",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/unicode-width/unicode-width-0.1.14.crate",
+        "sha256": "7dd6e30e90baa6f72411720665d41d89b9a3d039dc45b8faea1ddd07f617f6af",
+        "dest": "cargo/vendor/unicode-width-0.1.14"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"7dd6e30e90baa6f72411720665d41d89b9a3d039dc45b8faea1ddd07f617f6af\", \"files\": {}}",
+        "dest": "cargo/vendor/unicode-width-0.1.14",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -12552,6 +12747,32 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/x25519-dalek/x25519-dalek-2.0.1.crate",
+        "sha256": "c7e468321c81fb07fa7f4c636c3972b9100f0346e5b6a9f2bd0603a52f7ed277",
+        "dest": "cargo/vendor/x25519-dalek-2.0.1"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"c7e468321c81fb07fa7f4c636c3972b9100f0346e5b6a9f2bd0603a52f7ed277\", \"files\": {}}",
+        "dest": "cargo/vendor/x25519-dalek-2.0.1",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/x509-parser/x509-parser-0.18.1.crate",
+        "sha256": "d43b0f71ce057da06bc0851b23ee24f3f86190b07203dd8f567d0b706a185202",
+        "dest": "cargo/vendor/x509-parser-0.18.1"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"d43b0f71ce057da06bc0851b23ee24f3f86190b07203dd8f567d0b706a185202\", \"files\": {}}",
+        "dest": "cargo/vendor/x509-parser-0.18.1",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/xattr/xattr-1.6.1.crate",
         "sha256": "32e45ad4206f6d2479085147f02bc2ef834ac85886624a23575ae137c8aa8156",
         "dest": "cargo/vendor/xattr-1.6.1"
@@ -13227,7 +13448,7 @@
     },
     {
         "type": "inline",
-        "contents": "[source.vendored-sources]\ndirectory = \"cargo/vendor\"\n\n[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.\"https://github.com/termoakssh/core\"]\ngit = \"https://github.com/termoakssh/core\"\nreplace-with = \"vendored-sources\"\ntag = \"v0.6.0\"\n",
+        "contents": "[source.vendored-sources]\ndirectory = \"cargo/vendor\"\n\n[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.\"https://github.com/termoakssh/core\"]\ngit = \"https://github.com/termoakssh/core\"\nreplace-with = \"vendored-sources\"\ntag = \"v0.7.0\"\n",
         "dest": "cargo",
         "dest-filename": "config"
     }
