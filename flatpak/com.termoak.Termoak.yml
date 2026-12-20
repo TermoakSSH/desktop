@@ -17,11 +17,12 @@ sdk-extensions:
 command: termoak-desktop
 
 finish-args:
-  # Window: Wayland, or X11 where there is no Wayland; GPU (Vulkan) rendering.
+  # Window: Wayland, or X11 where there is no Wayland.
   - --socket=wayland
   - --socket=fallback-x11
   - --share=ipc
-  - --device=dri
+  # GPU (Vulkan) rendering and USB HID security keys (FIDO2 / YubiKey, hidraw).
+  - --device=all
   # SSH, SFTP, Telnet, the Termoak server and the AI providers.
   - --share=network
   # The SSH agent of the session (keys of ssh-agent / gpg-agent / KeePassXC).

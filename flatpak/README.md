@@ -36,8 +36,8 @@ Where it is published:
   of the home folder.
 - The SSH agent (`--socket=ssh-auth`), the keychain (Secret Service) and
   notifications over D-Bus.
-- Serial ports are not exposed (`--device=dri` only); a user who needs them:
-  `flatpak override --user --device=all com.termoak.Termoak`.
+- Hardware devices: `--device=all` is enabled for GPU (Vulkan) rendering and
+  USB HID security keys (FIDO2 / YubiKey over `hidraw`, added in 0.7).
 - Data lives in `~/.var/app/com.termoak.Termoak/data/termoak` instead of
   `~/.local/share/termoak`; copy it over (with the app closed) to keep the
   hosts of "This device" from a package or AppImage install. The vault key
