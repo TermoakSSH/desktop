@@ -613,6 +613,74 @@ impl LocalConversation {
         Ok(())
     }
 
+    /// Rewinds the conversation to the last user prompt and re-runs it with a
+    /// new provider/model/effort.
+    pub fn retry_with_effort(
+        self: &Arc<Self>,
+        run: LocalRun,
+        effort: Option<String>,
+    ) -> Result<(), String> {
+        if self.is_running() {
+            return Err(t!("local_ai.error.busy").to_string());
+        }
+        {
+            let mut s = self.state.lock();
+            if !termoak_ai::message::rewind_to_last_user(&mut s.messages) {
+                return Err(t!("ai.retry_nothing").to_string());
+            }
+            s.status = TaskStatus::Queued;
+            s.error = None;
+        }
+        let cancel = CancellationToken::new();
+        *self.cancel.lock() = cancel.clone();
+        let this = self.clone();
+        tokio::spawn(async move { this.run_existing(run, effort, cancel).await });
+        Ok(())
+    }
+
+    async fn run_existing(
+        self: Arc<Self>,
+        run: LocalRun,
+        effort: Option<String>,
+        cancel: CancellationToken,
+    ) {
+        let mut messages = self.state.lock().messages.clone();
+        self.set_status(TaskStatus::Running);
+        let mcp = if run.agent {
+            match LocalMcpServer::start(Arc::new(ConversationTools(self.clone()))).await {
+                Ok(server) => Some(server),
+                Err(e) => {
+                    self.finish(Err(AiError::Process {
+                        provider: "mcp".into(),
+                        message: e.to_string(),
+                    }));
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let registry = Registry::new(run.config);
+        let agent_run = AgentRun {
+            registry: &registry,
+            chain: run.chain,
+            tools: self.services.tools.specs(),
+            system: SYSTEM_PROMPT.to_string(),
+            session_id: format!("ses_{}", self.id.simple()),
+            max_steps: MAX_STEPS,
+            effort,
+            mcp: mcp
+                .as_ref()
+                .map(|m| (m.url().to_string(), m.token().to_string())),
+            cancel: cancel.clone(),
+        };
+        let hooks = ConversationHooks(self.clone());
+        let result = run_agent(agent_run, &mut messages, &hooks).await;
+        drop(mcp);
+        self.state.lock().messages = messages;
+        self.finish(result.map(|o| o.final_text));
+    }
+
     async fn run(
         self: Arc<Self>,
         text: String,

@@ -75,6 +75,7 @@ pub struct AiView {
     selected_provider: Option<String>,
     selected_model: Option<String>,
     selected_effort: Option<String>,
+    selected_profile: Option<String>,
     prompt: Entity<TextareaState>,
     mode: &'static str,
     scope: Vec<Id>,
@@ -180,6 +181,7 @@ impl AiView {
             selected_provider: None,
             selected_model: None,
             selected_effort: None,
+            selected_profile: None,
             prompt,
             mode: "ask",
             scope: Vec::new(),
@@ -382,6 +384,9 @@ impl AiView {
         }
         if let Some(eff) = &self.selected_effort {
             body["effort"] = json!(eff);
+        }
+        if let Some(profile) = &self.selected_profile {
+            body["profile"] = json!(profile);
         }
         if !self.scope.is_empty() {
             body["host_ids"] = json!(self.scope);
@@ -1505,9 +1510,69 @@ impl AiView {
                     .child(mode_hint(mode)),
             );
 
-        let examples =
-            v_flex()
-                .gap_2()
+        let examples = v_flex()
+            .gap_3()
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(theme.muted_foreground)
+                            .child(t!("ai.profiles")),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .flex_wrap()
+                            .children(termoak_ai::builtin_profiles().into_iter().enumerate().map(
+                                |(i, p)| {
+                                    let active =
+                                        self.selected_profile.as_deref() == Some(p.id.as_str());
+                                    let id = p.id.clone();
+                                    let starter = p.starter_prompt.clone();
+                                    let def_mode: &'static str = match p.default_mode.as_str() {
+                                        "read_only" => "read_only",
+                                        "confirm" => "confirm",
+                                        "auto" => "auto",
+                                        _ => "ask",
+                                    };
+                                    Button::new(("ai-new-profile", i))
+                                        .xsmall()
+                                        .map(|b| if active { b.primary() } else { b.ghost() })
+                                        .label(p.label)
+                                        .tooltip(p.description)
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, window, cx| {
+                                                if this.selected_profile.as_deref()
+                                                    == Some(id.as_str())
+                                                {
+                                                    this.selected_profile = None;
+                                                } else {
+                                                    this.selected_profile = Some(id.clone());
+                                                    this.mode = def_mode;
+                                                    if this.prompt.read(cx).value().trim().is_empty()
+                                                    {
+                                                        this.prompt.update(cx, |inp, cx| {
+                                                            inp.set_value(
+                                                                starter.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    }
+                                                }
+                                                cx.notify();
+                                            },
+                                        ))
+                                },
+                            )),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_2()
                 .child(
                     div()
                         .text_xs()
@@ -1548,7 +1613,8 @@ impl AiView {
                             )
                             .child(div().flex_1().min_w_0().child(text))
                     }),
-                ));
+                )),
+            );
 
         v_flex()
             .w_full()

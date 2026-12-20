@@ -555,6 +555,7 @@ pub struct AiChat {
     selected_provider: Option<String>,
     selected_model: Option<String>,
     selected_effort: Option<String>,
+    selected_profile: Option<String>,
     provider_dirty: bool,
     _subs: Vec<Subscription>,
 }
@@ -672,6 +673,7 @@ impl AiChat {
             selected_provider: None,
             selected_model: None,
             selected_effort: None,
+            selected_profile: None,
             provider_dirty: false,
             _subs: subs,
         };
@@ -1095,6 +1097,9 @@ impl AiChat {
                 if let Some(eff) = chosen_effort {
                     body["effort"] = json!(eff);
                 }
+                if let Some(profile) = self.selected_profile.clone() {
+                    body["profile"] = json!(profile);
+                }
                 if let Some(c) = &context {
                     // The server does not know a device-only host.
                     let synced =
@@ -1246,6 +1251,92 @@ impl AiChat {
                     }
                     Err((true, e)) => this.blocked = Some(e),
                     Err((false, e)) => ui::error(window, cx, t!("ai_chat.send_failed", error = e)),
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    /// Rewinds the last assistant turn and retries it using the currently
+    /// picked Provider · Model · Effort (works in Server and Local modes).
+    fn retry_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sending || self.summary().is_some_and(TaskSummary::running) {
+            return;
+        }
+        let spec = format_provider_spec(
+            self.selected_provider.as_deref(),
+            self.selected_model.as_deref(),
+        );
+        let chosen_effort = self.selected_effort.clone();
+        if let Some(conv) = self.local_conversation() {
+            let Some(store) = cx.try_global::<LocalAiGlobal>().map(|g| g.0.store.clone()) else {
+                return;
+            };
+            let settings = self.model.read(cx).settings.ai.clone();
+            self.sending = true;
+            cx.notify();
+            let id = conv.id;
+            runtime::run_in(
+                cx,
+                window,
+                async move {
+                    let res = match prepare_for(&store, &settings, spec.as_deref()).await {
+                        Ok(run) => conv
+                            .retry_with_effort(run, chosen_effort)
+                            .map_err(|e| (false, e)),
+                        Err(e) => Err((e.fix_in_settings(), e.to_string())),
+                    };
+                    Ok::<_, std::convert::Infallible>(res)
+                },
+                move |this, res, window, cx| {
+                    this.sending = false;
+                    match res.map_err(|e| (false, e)).and_then(|r| r) {
+                        Ok(()) => {
+                            this.blocked = None;
+                            this.provider_dirty = false;
+                            this.load(id, window, cx);
+                            this.scroll.scroll_to_bottom();
+                        }
+                        Err((true, e)) => this.blocked = Some(e),
+                        Err((false, e)) => {
+                            ui::error(window, cx, t!("ai_chat.send_failed", error = e))
+                        }
+                    }
+                    cx.notify();
+                },
+            );
+            return;
+        }
+        let (Some(backend), Some(id)) = (self.backend(cx), self.task) else {
+            return;
+        };
+        self.sending = true;
+        cx.notify();
+        runtime::run_in(
+            cx,
+            window,
+            async move {
+                Ok::<_, std::convert::Infallible>(
+                    backend
+                        .retry(
+                            id,
+                            Some(spec.as_deref().unwrap_or("")),
+                            Some(chosen_effort.as_deref().unwrap_or("")),
+                        )
+                        .await,
+                )
+            },
+            move |this, res, window, cx| {
+                this.sending = false;
+                match ai_result(res) {
+                    Ok(_) => {
+                        this.blocked = None;
+                        this.provider_dirty = false;
+                        this.load(id, window, cx);
+                        this.scroll.scroll_to_bottom();
+                    }
+                    Err(f) if f.fix_in_settings => this.blocked = Some(f.text),
+                    Err(f) => ui::error(window, cx, t!("ai_chat.send_failed", error = f.text)),
                 }
                 cx.notify();
             },
@@ -2916,6 +3007,65 @@ impl AiChat {
                             .text_xs()
                             .font_medium()
                             .text_color(theme.muted_foreground)
+                            .child(t!("ai.profiles")),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .flex_wrap()
+                            .children(termoak_ai::builtin_profiles().into_iter().enumerate().map(
+                                |(i, p)| {
+                                    let active =
+                                        self.selected_profile.as_deref() == Some(p.id.as_str());
+                                    let id = p.id.clone();
+                                    let starter = p.starter_prompt.clone();
+                                    let def_mode: &'static str = match p.default_mode.as_str() {
+                                        "read_only" => "read_only",
+                                        "confirm" => "confirm",
+                                        "auto" => "auto",
+                                        _ => "ask",
+                                    };
+                                    Button::new(("copilot-profile", i))
+                                        .xsmall()
+                                        .map(|b| if active { b.primary() } else { b.ghost() })
+                                        .label(p.label)
+                                        .tooltip(p.description)
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, window, cx| {
+                                                if this.selected_profile.as_deref()
+                                                    == Some(id.as_str())
+                                                {
+                                                    this.selected_profile = None;
+                                                } else {
+                                                    this.selected_profile = Some(id.clone());
+                                                    this.mode = def_mode;
+                                                    if this.input.read(cx).value().trim().is_empty()
+                                                    {
+                                                        this.input.update(cx, |inp, cx| {
+                                                            inp.set_value(
+                                                                starter.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                            inp.focus(window, cx);
+                                                        });
+                                                    }
+                                                }
+                                                cx.notify();
+                                            },
+                                        ))
+                                },
+                            )),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(theme.muted_foreground)
                             .child(t!("ai_chat.permissions")),
                     )
                     .child(
@@ -3462,6 +3612,20 @@ impl AiChat {
                 menu
             });
 
+        let can_retry =
+            self.task.is_some() && !self.sending && !self.summary().is_some_and(TaskSummary::running);
+        let retry_btn = can_retry.then(|| {
+            Button::new("ai-chat-retry")
+                .xsmall()
+                .ghost()
+                .icon(ui::icon(IconName::RefreshCw))
+                .label(t!("ai.retry"))
+                .tooltip(t!("ai.retry_hint"))
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.retry_last(window, cx)),
+                )
+        });
+
         Some(
             h_flex()
                 .gap_1()
@@ -3470,6 +3634,7 @@ impl AiChat {
                 .child(provider_btn)
                 .children(model_btn)
                 .child(effort_btn)
+                .children(retry_btn)
                 .into_any_element(),
         )
     }

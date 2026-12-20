@@ -145,6 +145,35 @@ impl AiBackend {
         }
     }
 
+    /// Rewinds the last turn and retries it with an optional new provider/model
+    /// and/or reasoning effort.
+    pub async fn retry(
+        &self,
+        id: Id,
+        provider: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<Value, AiFailure> {
+        match self {
+            AiBackend::Server(api) => {
+                let mut body = json!({});
+                if let Some(p) = provider {
+                    body["provider"] = json!(p);
+                }
+                if let Some(eff) = effort {
+                    body["effort"] = json!(eff);
+                }
+                Ok(api
+                    .post::<Value>(&format!("/api/v1/ai/tasks/{id}/retry"), &body)
+                    .await?)
+            }
+            AiBackend::Local(e) => to_json(
+                e.retry_last_message(LOCAL_OWNER, id, provider, effort)
+                    .await
+                    .map_err(local_failure)?,
+            ),
+        }
+    }
+
     /// Answers an approval: approve or deny, `always`, the edited command
     /// or plan and the reason of a denial. (A server older than 0.5 ignores
     /// `edited` and `reason`: the interface only offers editing when the

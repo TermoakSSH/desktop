@@ -103,7 +103,9 @@ gpui::actions!(
         ExplainSelectionError,
         /// A `# <request>` line at the prompt becomes the command the AI
         /// suggests (typed, never run).
-        AiCommandFromLine
+        AiCommandFromLine,
+        /// Opens the inline AI command generator (`⌘I` / `Ctrl+Shift+I`).
+        AskAiCommand
     ]
 );
 
@@ -139,6 +141,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-shift-k", ClearTerminal, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-e", ExplainSelection, Some(CONTEXT)),
         KeyBinding::new("cmd-enter", AiCommandFromLine, Some(CONTEXT)),
+        KeyBinding::new("cmd-i", AskAiCommand, Some(CONTEXT)),
     ]);
     #[cfg(not(target_os = "macos"))]
     cx.bind_keys([
@@ -155,6 +158,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("alt-r", ToggleFindRegex, Some(FIND_CONTEXT)),
         KeyBinding::new("ctrl-shift-k", ClearTerminal, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-e", ExplainSelection, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-i", AskAiCommand, Some(CONTEXT)),
         // Ctrl+Enter was a plain Enter: it still is unless the line is a
         // `# request` (see `on_ai_command_from_line`).
         KeyBinding::new("ctrl-enter", AiCommandFromLine, Some(CONTEXT)),
@@ -3654,6 +3658,10 @@ impl TerminalView {
         self.explain_selection(true, window, cx);
     }
 
+    fn on_ask_ai_command(&mut self, _: &AskAiCommand, window: &mut Window, cx: &mut Context<Self>) {
+        self.ai_suggest(window, cx);
+    }
+
     fn on_ask_ai_selection(&mut self, _: &AskAiSelection, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(TerminalEvent::Copilot(CopilotRequest::Ask));
     }
@@ -4439,6 +4447,7 @@ impl Render for TerminalView {
                     .on_action(cx.listener(Self::on_explain_selection))
                     .on_action(cx.listener(Self::on_explain_selection_error))
                     .on_action(cx.listener(Self::on_ai_command_from_line))
+                    .on_action(cx.listener(Self::on_ask_ai_command))
                     // Motion and release are registered by the element for the whole window.
                     .on_any_mouse_down(cx.listener(Self::mouse_down))
                     .on_scroll_wheel(cx.listener(Self::scroll_wheel))
