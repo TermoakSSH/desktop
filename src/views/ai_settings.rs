@@ -52,43 +52,62 @@ impl Backend {
 enum Op {
     Save,
     Test,
+    Discover,
     Delete,
 }
 
-/// A provider's row: its data and the inputs for the key and the model.
+/// A provider's row: its data and the inputs for the key, model and optional base URL.
 struct KeyRow {
     provider: String,
     label: String,
+    requires_base_url: bool,
+    key_optional: bool,
     models: Vec<String>,
     key: Entity<InputState>,
     model: Entity<InputState>,
+    base_url: Option<Entity<InputState>>,
 }
 
 impl KeyRow {
+    #[allow(clippy::too_many_arguments)]
     fn new(
+        backend: Backend,
         provider: &str,
         label: String,
         default_model: Option<String>,
         models: Vec<String>,
+        requires_base_url: bool,
+        key_optional: bool,
         window: &mut Window,
         cx: &mut Context<AiSettingsView>,
     ) -> Self {
-        let key = cx.new(|cx| {
-            InputState::new(window, cx)
-                .masked(true)
-                .placeholder(t!("ai_settings.keys.key_placeholder"))
-        });
+        let key_ph = if key_optional {
+            t!("ai_settings.keys.key_optional_placeholder")
+        } else {
+            t!("ai_settings.keys.key_placeholder")
+        };
+        let key = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(key_ph));
         let placeholder = match &default_model {
             Some(m) => t!("ai_settings.keys.model_default", model = m),
             None => t!("ai_settings.keys.model_placeholder"),
         };
         let model = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let base_url = requires_base_url.then(|| {
+            let ph = match backend {
+                Backend::Local => "http://localhost:11434/v1",
+                Backend::Server => "https://api.example.com/v1",
+            };
+            cx.new(|cx| InputState::new(window, cx).placeholder(ph))
+        });
         Self {
             provider: provider.to_string(),
             label,
+            requires_base_url,
+            key_optional,
             models,
             key,
             model,
+            base_url,
         }
     }
 }
@@ -123,10 +142,13 @@ impl AiSettingsView {
             .map(|p| {
                 let (default_model, models) = keys::provider_models(p);
                 KeyRow::new(
+                    Backend::Local,
                     p,
                     keys::provider_label(p).to_string(),
                     default_model,
                     models,
+                    keys::requires_base_url(p),
+                    keys::key_optional(p),
                     window,
                     cx,
                 )
@@ -182,19 +204,31 @@ impl AiSettingsView {
         rows.iter().find(|r| r.provider == provider)
     }
 
-    /// Saved hint and model of a key (`None` = no key).
-    fn saved(&self, backend: Backend, provider: &str) -> Option<(String, Option<String>)> {
+    fn row_mut(&mut self, backend: Backend, provider: &str) -> Option<&mut KeyRow> {
+        let rows = match backend {
+            Backend::Server => &mut self.server_rows,
+            Backend::Local => &mut self.local_rows,
+        };
+        rows.iter_mut().find(|r| r.provider == provider)
+    }
+
+    /// Saved hint, model, and optional base URL of a key (`None` = no key).
+    fn saved(
+        &self,
+        backend: Backend,
+        provider: &str,
+    ) -> Option<(String, Option<String>, Option<String>)> {
         match backend {
             Backend::Server => self
                 .server_keys
                 .iter()
                 .find(|k| k.provider == provider)
-                .map(|k| (k.hint.clone(), k.model.clone())),
+                .map(|k| (k.hint.clone(), k.model.clone(), k.base_url.clone())),
             Backend::Local => self
                 .local_keys
                 .iter()
                 .find(|k| k.provider == provider)
-                .map(|k| (k.hint.clone(), k.model.clone())),
+                .map(|k| (k.hint.clone(), k.model.clone(), k.base_url.clone())),
         }
     }
 
@@ -225,6 +259,7 @@ impl AiSettingsView {
                             let row = match old.iter().position(|r| r.provider == p.provider) {
                                 Some(ix) => old.swap_remove(ix),
                                 None => KeyRow::new(
+                                    Backend::Server,
                                     &p.provider,
                                     if p.label.is_empty() {
                                         p.provider.clone()
@@ -233,6 +268,8 @@ impl AiSettingsView {
                                     },
                                     p.default_model.clone(),
                                     p.models.clone(),
+                                    p.requires_base_url,
+                                    p.key_optional,
                                     window,
                                     cx,
                                 ),
@@ -277,21 +314,30 @@ impl AiSettingsView {
         );
     }
 
-    /// Puts each saved model in its empty input (what is being typed in
-    /// the others stays).
+    /// Puts each saved model and base URL in its empty input (what is being
+    /// typed in the others stays).
     fn fill_models(&mut self, backend: Backend, window: &mut Window, cx: &mut Context<Self>) {
         let rows = match backend {
             Backend::Server => &self.server_rows,
             Backend::Local => &self.local_rows,
         };
-        let values: Vec<(Entity<InputState>, String)> = rows
-            .iter()
-            .filter(|r| r.model.read(cx).value().trim().is_empty())
-            .filter_map(|r| {
-                let saved = self.saved(backend, &r.provider).and_then(|(_, m)| m)?;
-                Some((r.model.clone(), saved))
-            })
-            .collect();
+        let mut values: Vec<(Entity<InputState>, String)> = Vec::new();
+        for r in rows {
+            let Some((_, model, base_url)) = self.saved(backend, &r.provider) else {
+                continue;
+            };
+            if r.model.read(cx).value().trim().is_empty()
+                && let Some(m) = model
+            {
+                values.push((r.model.clone(), m));
+            }
+            if let Some(url_input) = &r.base_url
+                && url_input.read(cx).value().trim().is_empty()
+                && let Some(u) = base_url
+            {
+                values.push((url_input.clone(), u));
+            }
+        }
         for (input, value) in values {
             input.update(cx, |i, cx| i.set_value(value, window, cx));
         }
@@ -394,8 +440,20 @@ impl AiSettingsView {
         };
         let key = row.key.read(cx).value().trim().to_string();
         let model = row.model.read(cx).value().trim().to_string();
-        let has_saved = self.saved(backend, &provider).is_some();
-        if key.is_empty() && !has_saved {
+        let base_url = row
+            .base_url
+            .as_ref()
+            .map(|u| u.read(cx).value().trim().to_string())
+            .filter(|u| !u.is_empty());
+        let requires_base_url = row.requires_base_url;
+        let key_optional = row.key_optional;
+        let saved = self.saved(backend, &provider);
+        let has_saved = saved.is_some();
+        if requires_base_url && base_url.is_none() && saved.as_ref().and_then(|s| s.2.as_ref()).is_none() {
+            ui::error(window, cx, t!("ai_settings.keys.invalid_base_url"));
+            return;
+        }
+        if key.is_empty() && !has_saved && !key_optional {
             ui::error(window, cx, t!("ai_settings.keys.key_required"));
             return;
         }
@@ -407,7 +465,7 @@ impl AiSettingsView {
             return;
         }
         let provider_task = provider.clone();
-        let key_given = !key.is_empty();
+        let key_given = !key.is_empty() || (!has_saved && key_optional);
         let done = move |this: &mut Self,
                          res: Result<(), String>,
                          window: &mut Window,
@@ -438,6 +496,13 @@ impl AiSettingsView {
             }
             cx.notify();
         };
+        let key_arg: Option<String> = if !key.is_empty() {
+            Some(key)
+        } else if !has_saved && key_optional {
+            Some(String::new())
+        } else {
+            None
+        };
         match backend {
             Backend::Server => {
                 let Some(api) = self.model.read(cx).api.clone() else {
@@ -448,11 +513,15 @@ impl AiSettingsView {
                     cx,
                     window,
                     async move {
-                        let key = Some(key).filter(|k| !k.is_empty());
-                        api.set_ai_key(&provider_task, key.as_deref(), Some(&model))
-                            .await
-                            .map(|_| ())
-                            .map_err(api_error)
+                        api.set_ai_key_with_url(
+                            &provider_task,
+                            key_arg.as_deref(),
+                            Some(&model),
+                            base_url.as_deref(),
+                        )
+                        .await
+                        .map(|_| ())
+                        .map_err(api_error)
                     },
                     done,
                 );
@@ -463,11 +532,16 @@ impl AiSettingsView {
                     cx,
                     window,
                     async move {
-                        let key = Some(key).filter(|k| !k.is_empty());
-                        keys::set(&store, &provider_task, key.as_deref(), Some(&model))
-                            .await
-                            .map(|_| ())
-                            .map_err(|e| e.to_string())
+                        keys::set_with_url(
+                            &store,
+                            &provider_task,
+                            key_arg.as_deref(),
+                            Some(&model),
+                            base_url.as_deref(),
+                        )
+                        .await
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
                     },
                     done,
                 );
@@ -486,7 +560,19 @@ impl AiSettingsView {
             return;
         };
         let key = row.key.read(cx).value().trim().to_string();
-        if key.is_empty() && self.saved(backend, &provider).is_none() {
+        let base_url = row
+            .base_url
+            .as_ref()
+            .map(|u| u.read(cx).value().trim().to_string())
+            .filter(|u| !u.is_empty());
+        let requires_base_url = row.requires_base_url;
+        let key_optional = row.key_optional;
+        let saved = self.saved(backend, &provider);
+        if requires_base_url && base_url.is_none() && saved.as_ref().and_then(|s| s.2.as_ref()).is_none() {
+            ui::error(window, cx, t!("ai_settings.keys.invalid_base_url"));
+            return;
+        }
+        if key.is_empty() && saved.is_none() && !key_optional {
             ui::error(window, cx, t!("ai_settings.keys.key_required"));
             return;
         }
@@ -515,7 +601,11 @@ impl AiSettingsView {
                     async move {
                         let key = Some(key).filter(|k| !k.is_empty());
                         let test = api
-                            .test_ai_key(&provider_task, key.as_deref())
+                            .test_ai_key_with_url(
+                                &provider_task,
+                                key.as_deref(),
+                                base_url.as_deref(),
+                            )
                             .await
                             .map_err(api_error)?;
                         Ok::<_, String>(if test.ok {
@@ -537,19 +627,138 @@ impl AiSettingsView {
                     cx,
                     window,
                     async move {
-                        let key = match Some(key).filter(|k| !k.is_empty()) {
-                            Some(k) => zeroize::Zeroizing::new(k),
-                            None => match keys::secret(&store, &provider_task)
-                                .await
-                                .map_err(|e| e.to_string())?
-                            {
-                                Some(s) => s.key,
-                                None => {
-                                    return Err(t!("ai_settings.keys.key_required").to_string());
-                                }
-                            },
+                        let stored = keys::secret(&store, &provider_task)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let key = if !key.is_empty() {
+                            zeroize::Zeroizing::new(key)
+                        } else if let Some(s) = &stored {
+                            s.key.clone()
+                        } else if key_optional {
+                            zeroize::Zeroizing::new(String::new())
+                        } else {
+                            return Err(t!("ai_settings.keys.key_required").to_string());
                         };
-                        Ok::<_, String>(keys::check(&provider_task, &key).await)
+                        let url = base_url.or_else(|| stored.and_then(|s| s.base_url));
+                        Ok::<_, String>(keys::check_with_url(&provider_task, &key, url.as_deref()).await)
+                    },
+                    done,
+                );
+            }
+        }
+    }
+
+    fn discover_models(
+        &mut self,
+        backend: Backend,
+        provider: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.row(backend, &provider) else {
+            return;
+        };
+        let key = row.key.read(cx).value().trim().to_string();
+        let base_url = row
+            .base_url
+            .as_ref()
+            .map(|u| u.read(cx).value().trim().to_string())
+            .filter(|u| !u.is_empty());
+        let saved = self.saved(backend, &provider);
+        if row.requires_base_url
+            && base_url.is_none()
+            && saved.as_ref().and_then(|s| s.2.as_ref()).is_none()
+        {
+            ui::error(window, cx, t!("ai_settings.keys.invalid_base_url"));
+            return;
+        }
+        let key_optional = row.key_optional;
+        if !self.start(backend, &provider, Op::Discover, cx) {
+            return;
+        }
+        let provider_task = provider.clone();
+        let done = move |this: &mut Self,
+                         res: Result<Vec<String>, String>,
+                         window: &mut Window,
+                         cx: &mut Context<Self>| {
+            this.busy = None;
+            match res {
+                Ok(found) if !found.is_empty() => {
+                    let count = found.len();
+                    if let Some(row) = this.row_mut(backend, &provider) {
+                        for m in &found {
+                            if !row.models.contains(m) {
+                                row.models.push(m.clone());
+                            }
+                        }
+                        if row.model.read(cx).value().trim().is_empty() {
+                            let first = found[0].clone();
+                            let input = row.model.clone();
+                            input.update(cx, |i, cx| i.set_value(first, window, cx));
+                        }
+                    }
+                    ui::success(
+                        window,
+                        cx,
+                        t!("ai_settings.keys.models_found", count = count),
+                    );
+                }
+                Ok(_) => ui::error(window, cx, t!("ai_settings.keys.no_models_found")),
+                Err(e) => ui::error(window, cx, e),
+            }
+            cx.notify();
+        };
+        match backend {
+            Backend::Server => {
+                let Some(api) = self.model.read(cx).api.clone() else {
+                    self.busy = None;
+                    return;
+                };
+                runtime::run_in(
+                    cx,
+                    window,
+                    async move {
+                        let key = Some(key).filter(|k| !k.is_empty());
+                        let mut body = serde_json::json!({ "key": key });
+                        if let Some(u) = base_url {
+                            body["base_url"] = serde_json::json!(u);
+                        }
+                        let v: serde_json::Value = api
+                            .post(&format!("/api/v1/me/ai/keys/{provider_task}/models"), &body)
+                            .await
+                            .map_err(api_error)?;
+                        Ok::<_, String>(
+                            v["models"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|m| m.as_str().map(str::to_string))
+                                .collect(),
+                        )
+                    },
+                    done,
+                );
+            }
+            Backend::Local => {
+                let store = self.model.read(cx).ws.store.clone();
+                runtime::run_in(
+                    cx,
+                    window,
+                    async move {
+                        let stored = keys::secret(&store, &provider_task)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let key = if !key.is_empty() {
+                            zeroize::Zeroizing::new(key)
+                        } else if let Some(s) = &stored {
+                            s.key.clone()
+                        } else if key_optional {
+                            zeroize::Zeroizing::new(String::new())
+                        } else {
+                            return Err(t!("ai_settings.keys.key_required").to_string());
+                        };
+                        let url = base_url.or_else(|| stored.and_then(|s| s.base_url));
+                        keys::discover_models(&provider_task, &key, url.as_deref()).await
                     },
                     done,
                 );
@@ -611,6 +820,9 @@ impl AiSettingsView {
                     if let Some(row) = this.row(backend, &provider) {
                         let input = row.model.clone();
                         input.update(cx, |i, cx| i.set_value("", window, cx));
+                        if let Some(url_input) = row.base_url.clone() {
+                            url_input.update(cx, |i, cx| i.set_value("", window, cx));
+                        }
                     }
                     match backend {
                         Backend::Server => this.load_server(window, cx),
@@ -1025,10 +1237,11 @@ impl AiSettingsView {
                     .flex_wrap()
                     .child(div().font_semibold().child(row.label.clone()))
                     .child(match &saved {
-                        Some((hint, _)) => ui::pill(
+                        Some((hint, _, _)) if !hint.is_empty() => ui::pill(
                             t!("ai_settings.keys.saved_hint", hint = hint),
                             theme.success,
                         ),
+                        Some(_) => ui::pill(t!("ai_settings.keys.saved_no_key"), theme.success),
                         None => ui::pill(t!("ai_settings.keys.none"), theme.muted_foreground),
                     })
                     .when(chosen, |this| {
@@ -1052,15 +1265,46 @@ impl AiSettingsView {
                         )
                     }),
             )
+            .when_some(row.base_url.as_ref(), |this, url_input| {
+                let provider_disc = provider.clone();
+                this.child(
+                    h_flex()
+                        .gap_2()
+                        .items_end()
+                        .flex_wrap()
+                        .child(div().flex_1().min_w(px(260.)).child(ui::field(
+                            t!("ai_settings.keys.base_url_label"),
+                            Input::new(url_input),
+                            cx,
+                        )))
+                        .child(
+                            Button::new(id("discover"))
+                                .small()
+                                .icon(ui::icon(IconName::RefreshCw))
+                                .label(t!("ai_settings.keys.discover_models"))
+                                .loading(busy_op == Some(Op::Discover))
+                                .disabled(any_busy && busy_op != Some(Op::Discover))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.discover_models(
+                                        backend,
+                                        provider_disc.clone(),
+                                        window,
+                                        cx,
+                                    )
+                                })),
+                        ),
+                )
+            })
             .child(
                 h_flex()
                     .gap_2()
                     .items_end()
                     .flex_wrap()
                     .child(div().flex_1().min_w(px(220.)).child(ui::field(
-                        match &saved {
-                            Some(_) => t!("ai_settings.keys.replace_label"),
-                            None => t!("ai_settings.keys.key_label"),
+                        match (&saved, row.key_optional) {
+                            (Some(_), _) => t!("ai_settings.keys.replace_label"),
+                            (None, true) => t!("ai_settings.keys.key_optional_label"),
+                            (None, false) => t!("ai_settings.keys.key_label"),
                         },
                         Input::new(&row.key).mask_toggle(),
                         cx,
@@ -1185,7 +1429,9 @@ impl AiSettingsView {
         let theme = cx.theme();
         let target = self.local_target(cx);
         let summary = match &target {
-            Some(LocalTarget::ApiKey { provider, model }) => {
+            Some(LocalTarget::ApiKey {
+                provider, model, ..
+            }) => {
                 let model = model
                     .clone()
                     .or_else(|| keys::provider_models(provider).0)

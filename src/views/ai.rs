@@ -17,7 +17,6 @@ use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::select::Select;
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, StyledExt, h_flex, v_flex};
 
@@ -30,18 +29,20 @@ use termoak_core::model::{Snippet, SyncMode};
 
 use super::OpenRequest;
 use super::ai_chat::{
-    AiChat, AiChatEvent, MODES, TaskSummary, ai_backend, ai_result, fix_banner, local_model_label,
-    mode_hint, mode_icon, mode_label,
+    AiChat, AiChatEvent, MODES, QuickProvider, TaskSummary, ai_backend, ai_result, effort_label,
+    fix_banner, format_provider_spec, local_model_label, mode_hint, mode_icon, mode_label,
+    parse_server_providers,
 };
 use super::ai_ui::status::{
     TaskFilter, format_cost, format_duration, matches_search, model_name, progress, relative_time,
 };
 use super::ai_ui::{self as w};
 use crate::local_ai::RunOn;
+use crate::local_ai::copilot::{LocalAiGlobal, list_local_providers};
 use crate::local_ai::tasks::AiBackend;
 use crate::runtime;
 use crate::state::{AppModel, ModelEvent};
-use crate::ui::{self, Choice, ChoiceState, IconName};
+use crate::ui::{self, IconName};
 
 /// Examples to try in an empty composer: (icon, text).
 fn examples() -> [(IconName, SharedString); 4] {
@@ -68,7 +69,12 @@ pub struct AiView {
     selected: Option<Id>,
     /// Conversation of the selected task.
     chat: Entity<AiChat>,
-    providers: Option<ChoiceState<Option<String>>>,
+    providers: Vec<QuickProvider>,
+    default_provider_key: Option<String>,
+    default_provider_label: String,
+    selected_provider: Option<String>,
+    selected_model: Option<String>,
+    selected_effort: Option<String>,
     prompt: Entity<TextareaState>,
     mode: &'static str,
     scope: Vec<Id>,
@@ -122,7 +128,9 @@ impl AiView {
                     ModelEvent::Server(v) if v["type"] == "ai" => this.on_event(v, window, cx),
                     ModelEvent::Server(v) if v["type"] == "hello" => this.refresh(window, cx),
                     ModelEvent::SessionChanged => {
-                        this.providers = None;
+                        this.providers.clear();
+                        this.selected_provider = None;
+                        this.selected_model = None;
                         this.refresh(window, cx);
                     }
                     _ => {}
@@ -166,7 +174,12 @@ impl AiView {
             tasks: Vec::new(),
             selected: None,
             chat,
-            providers: None,
+            providers: Vec::new(),
+            default_provider_key: None,
+            default_provider_label: String::new(),
+            selected_provider: None,
+            selected_model: None,
+            selected_effort: None,
             prompt,
             mode: "ask",
             scope: Vec::new(),
@@ -203,56 +216,61 @@ impl AiView {
         };
         self.loading = true;
         cx.notify();
-        // Locally the provider is the one chosen in Settings → AI.
-        if backend.is_local() {
-            self.providers = None;
-        }
-        let api = match &backend {
-            AiBackend::Server(api) if self.providers.is_none() => api.clone(),
-            _ => {
-                self.load_tasks(window, cx);
-                return;
-            }
-        };
-        let api2 = api.clone();
-        runtime::run_in(
-            cx,
-            window,
-            async move { api2.get::<Value>("/api/v1/ai/providers").await },
-            |this, res, window, cx| {
-                match res {
-                    Ok(v) => {
-                        let default = v["default"].as_str().unwrap_or("").to_string();
-                        let mut items = vec![Choice::new(
-                            if default.is_empty() {
-                                t!("ai.provider_default")
-                            } else {
-                                t!("ai.provider_default_named", provider = default)
-                            },
-                            None,
-                        )];
-                        for p in v["providers"].as_array().into_iter().flatten() {
-                            if p["hidden"].as_bool().unwrap_or(false) {
-                                continue;
+        match &backend {
+            AiBackend::Local(_) => {
+                if let Some(store) = cx.try_global::<LocalAiGlobal>().map(|g| g.0.store.clone()) {
+                    let settings = self.model.read(cx).settings.ai.clone();
+                    runtime::run_in(
+                        cx,
+                        window,
+                        async move {
+                            Ok::<_, std::convert::Infallible>(
+                                list_local_providers(&store, &settings).await,
+                            )
+                        },
+                        |this, res, _, cx| {
+                            if let Ok((def_key, def_label, items)) = res {
+                                this.default_provider_key = def_key;
+                                this.default_provider_label = def_label;
+                                this.providers = items
+                                    .into_iter()
+                                    .map(|p| QuickProvider {
+                                        key: p.key,
+                                        label: p.label,
+                                        default_model: p.default_model,
+                                        models: p.models,
+                                        available: true,
+                                    })
+                                    .collect();
+                                cx.notify();
                             }
-                            let key = p["key"].as_str().unwrap_or("").to_string();
-                            let label = p["label"].as_str().unwrap_or(&key).to_string();
-                            let available = p["available"].as_bool().unwrap_or(true);
-                            let text = if available {
-                                label
-                            } else {
-                                t!("ai.provider_unavailable", provider = label).to_string()
-                            };
-                            items.push(Choice::new(text, Some(key)));
-                        }
-                        let state = ui::choice_state(items, Some(&None), window, cx);
-                        this.providers = Some(state);
-                    }
-                    Err(e) => this.error = Some(e),
+                        },
+                    );
+                } else {
+                    self.providers.clear();
                 }
-                cx.notify();
-            },
-        );
+            }
+            AiBackend::Server(api) => {
+                let api2 = api.clone();
+                runtime::run_in(
+                    cx,
+                    window,
+                    async move { api2.get::<Value>("/api/v1/ai/providers").await },
+                    |this, res, _, cx| {
+                        match res {
+                            Ok(v) => {
+                                let (def_key, def_label, items) = parse_server_providers(&v);
+                                this.default_provider_key = def_key;
+                                this.default_provider_label = def_label;
+                                this.providers = items;
+                            }
+                            Err(e) => this.error = Some(e),
+                        }
+                        cx.notify();
+                    },
+                );
+            }
+        }
         self.load_tasks(window, cx);
     }
 
@@ -354,14 +372,16 @@ impl AiView {
             ui::error(window, cx, t!("ai.prompt_required"));
             return;
         }
-        let provider = self
-            .providers
-            .as_ref()
-            .and_then(|p| ui::chosen(p, cx))
-            .flatten();
+        let provider = format_provider_spec(
+            self.selected_provider.as_deref(),
+            self.selected_model.as_deref(),
+        );
         let mut body = json!({"prompt": prompt, "mode": self.mode});
         if let Some(p) = provider {
             body["provider"] = json!(p);
+        }
+        if let Some(eff) = &self.selected_effort {
+            body["effort"] = json!(eff);
         }
         if !self.scope.is_empty() {
             body["host_ids"] = json!(self.scope);
@@ -973,28 +993,198 @@ impl AiView {
             )
     }
 
-    /// The model the new task uses: the server's providers, or what Settings
-    /// → AI chose on this computer.
+    /// The provider, model, and effort the new task uses (both Server and Local).
     fn render_model_picker(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        if let Some(p) = self.providers.clone() {
-            return div()
-                .w(px(210.))
-                .child(Select::new(&p).small().icon(ui::icon(IconName::Bot)))
+        if !self.providers.iter().any(|p| p.available) {
+            let label = if self.local {
+                local_model_label(&self.model.read(cx).settings.ai)
+            } else {
+                t!("ai.provider_default")
+            };
+            let open = self.open_settings(cx);
+            return Button::new("ai-model")
+                .xsmall()
+                .ghost()
+                .icon(ui::icon(IconName::Bot))
+                .label(label)
+                .tooltip(t!("ai_ui.model.change"))
+                .on_click(move |_: &ClickEvent, window, cx| open(window, cx))
                 .into_any_element();
         }
-        let label = if self.local {
-            local_model_label(&self.model.read(cx).settings.ai)
-        } else {
-            t!("ai.provider_default")
-        };
-        let open = self.open_settings(cx);
-        Button::new("ai-model")
+        let active = self
+            .selected_provider
+            .as_deref()
+            .and_then(|k| self.providers.iter().find(|p| p.key == k))
+            .or_else(|| {
+                self.default_provider_key
+                    .as_deref()
+                    .and_then(|k| self.providers.iter().find(|p| p.key == k))
+            });
+        let provider_label: SharedString = active
+            .map(|p| SharedString::from(p.label.clone()))
+            .unwrap_or_else(|| t!("ai.provider_default"));
+        let providers = self.providers.clone();
+        let default_label = self.default_provider_label.clone();
+        let sel_provider = self.selected_provider.clone();
+        let me_p = cx.entity().downgrade();
+
+        let provider_btn = Button::new("ai-new-provider")
             .xsmall()
             .ghost()
-            .icon(ui::icon(IconName::Bot))
-            .label(label)
-            .tooltip(t!("ai_ui.model.change"))
-            .on_click(move |_: &ClickEvent, window, cx| open(window, cx))
+            .icon(ui::icon(IconName::Sparkles))
+            .label(provider_label)
+            .selected(self.selected_provider.is_some())
+            .tooltip(t!("ai.provider"))
+            .dropdown_menu(move |mut menu, _, _| {
+                let def_text = if default_label.is_empty() {
+                    t!("ai.provider_default")
+                } else {
+                    t!("ai.provider_default_named", provider = default_label)
+                };
+                let me = me_p.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(def_text)
+                        .checked(sel_provider.is_none())
+                        .on_click(move |_, _, cx| {
+                            if let Some(me) = me.upgrade() {
+                                me.update(cx, |v, cx| {
+                                    v.selected_provider = None;
+                                    v.selected_model = None;
+                                    cx.notify();
+                                });
+                            }
+                        }),
+                );
+                for p in &providers {
+                    let me = me_p.clone();
+                    let key = p.key.clone();
+                    let text: SharedString = if p.available {
+                        SharedString::from(p.label.clone())
+                    } else {
+                        t!("ai.provider_unavailable", provider = p.label)
+                    };
+                    menu = menu.item(
+                        PopupMenuItem::new(text)
+                            .checked(sel_provider.as_deref() == Some(p.key.as_str()))
+                            .disabled(!p.available)
+                            .on_click(move |_, _, cx| {
+                                if let Some(me) = me.upgrade() {
+                                    let key = key.clone();
+                                    me.update(cx, |v, cx| {
+                                        v.selected_provider = Some(key);
+                                        v.selected_model = None;
+                                        cx.notify();
+                                    });
+                                }
+                            }),
+                    );
+                }
+                menu
+            });
+
+        let model_btn = active.filter(|p| !p.models.is_empty()).map(|p| {
+            let p_key = p.key.clone();
+            let p_default = p.default_model.clone();
+            let p_models = p.models.clone();
+            let sel_model = self.selected_model.clone();
+            let label: SharedString = self
+                .selected_model
+                .clone()
+                .or_else(|| p.default_model.clone())
+                .map(SharedString::from)
+                .unwrap_or_else(|| t!("ai.model_default"));
+            let me_m = cx.entity().downgrade();
+            Button::new("ai-new-model")
+                .xsmall()
+                .ghost()
+                .icon(ui::icon(IconName::Bot))
+                .label(label)
+                .selected(self.selected_model.is_some())
+                .tooltip(t!("ai.model"))
+                .dropdown_menu(move |mut menu, _, _| {
+                    let def_text = match &p_default {
+                        Some(m) => t!("ai.model_default_named", model = m),
+                        None => t!("ai.model_default"),
+                    };
+                    let me = me_m.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(def_text)
+                            .checked(sel_model.is_none())
+                            .on_click(move |_, _, cx| {
+                                if let Some(me) = me.upgrade() {
+                                    me.update(cx, |v, cx| {
+                                        v.selected_model = None;
+                                        cx.notify();
+                                    });
+                                }
+                            }),
+                    );
+                    for m in &p_models {
+                        let me = me_m.clone();
+                        let model_val = m.clone();
+                        let key_val = p_key.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(m.clone())
+                                .checked(sel_model.as_deref() == Some(m.as_str()))
+                                .on_click(move |_, _, cx| {
+                                    if let Some(me) = me.upgrade() {
+                                        let model_val = model_val.clone();
+                                        let key_val = key_val.clone();
+                                        me.update(cx, |v, cx| {
+                                            if v.selected_provider.is_none() {
+                                                v.selected_provider = Some(key_val);
+                                            }
+                                            v.selected_model = Some(model_val);
+                                            cx.notify();
+                                        });
+                                    }
+                                }),
+                        );
+                    }
+                    menu
+                })
+        });
+
+        let sel_effort = self.selected_effort.clone();
+        let me_e = cx.entity().downgrade();
+        let effort_btn = Button::new("ai-new-effort")
+            .xsmall()
+            .ghost()
+            .icon(ui::icon(IconName::Gauge))
+            .label(effort_label(self.selected_effort.as_deref()))
+            .selected(self.selected_effort.is_some())
+            .tooltip(t!("ai.effort"))
+            .dropdown_menu(move |mut menu, _, _| {
+                let choices: [(Option<&'static str>, SharedString); 4] = [
+                    (None, t!("ai.effort.default")),
+                    (Some("low"), t!("ai.effort.low")),
+                    (Some("medium"), t!("ai.effort.medium")),
+                    (Some("high"), t!("ai.effort.high")),
+                ];
+                for (val, label) in choices {
+                    let me = me_e.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .checked(sel_effort.as_deref() == val)
+                            .on_click(move |_, _, cx| {
+                                if let Some(me) = me.upgrade() {
+                                    me.update(cx, |v, cx| {
+                                        v.selected_effort = val.map(str::to_string);
+                                        cx.notify();
+                                    });
+                                }
+                            }),
+                    );
+                }
+                menu
+            });
+
+        h_flex()
+            .gap_1()
+            .items_center()
+            .child(provider_btn)
+            .children(model_btn)
+            .child(effort_btn)
             .into_any_element()
     }
 

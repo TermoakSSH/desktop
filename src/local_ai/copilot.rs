@@ -161,7 +161,8 @@ pub fn local_engine_config() -> AiConfig {
 }
 
 /// The chain of each local task, from the current settings (read from the
-/// local database, so a change applies to the next message).
+/// local database, so a change applies to the next message), or the
+/// provider/model picked for that task/message.
 struct SettingsChain(Store);
 
 #[async_trait]
@@ -169,14 +170,92 @@ impl ChainSource for SettingsChain {
     async fn chain(
         &self,
         _owner: Id,
-        _requested: Option<&str>,
+        requested: Option<&str>,
     ) -> Result<Vec<ChainEntry>, AiError> {
         let settings = crate::state::Settings::load(&self.0).await.ai;
-        prepare(&self.0, &settings)
+        prepare_for(&self.0, &settings, requested)
             .await
             .map(|run| run.chain)
             .map_err(PrepareError::into_ai_error)
     }
+}
+
+/// An option shown in the quick provider/model picker when running locally.
+#[derive(Debug, Clone)]
+pub struct LocalProviderChoice {
+    /// Spec key (`"claude"`, `"gemini"`, `"custom"`, or `"agent:codex"`).
+    pub key: String,
+    pub label: String,
+    pub default_model: Option<String>,
+    pub models: Vec<String>,
+}
+
+/// Lists all locally usable AI targets (configured local API keys + installed
+/// CLI agents), plus the display label of the default target from Settings.
+pub async fn list_local_providers(
+    store: &Store,
+    settings: &AiSettings,
+) -> (Option<String>, String, Vec<LocalProviderChoice>) {
+    let saved_keys = keys::list(store).await.unwrap_or_default();
+    let found = agents::locate().await;
+    let target = local_target(settings, &saved_keys, &found);
+    let (default_key, default_label) = match &target {
+        Some(LocalTarget::ApiKey { provider, .. }) => {
+            let label = keys::provider_label(provider);
+            (
+                Some(provider.clone()),
+                if label.is_empty() {
+                    provider.clone()
+                } else {
+                    label.to_string()
+                },
+            )
+        }
+        Some(LocalTarget::Agent { agent, .. }) => (
+            Some(format!("agent:{agent}")),
+            agents::kind(agent)
+                .map(|k| k.name.to_string())
+                .unwrap_or_else(|| (*agent).to_string()),
+        ),
+        None => (None, String::new()),
+    };
+
+    let mut out = Vec::new();
+    for k in &saved_keys {
+        let (builtin_default, mut models) = keys::provider_models(&k.provider);
+        let default_model = k.model.clone().or(builtin_default);
+        if let Some(m) = &k.model
+            && !models.contains(m)
+        {
+            models.insert(0, m.clone());
+        }
+        let label = keys::provider_label(&k.provider);
+        out.push(LocalProviderChoice {
+            key: k.provider.clone(),
+            label: if label.is_empty() {
+                k.provider.clone()
+            } else {
+                label.to_string()
+            },
+            default_model,
+            models,
+        });
+    }
+    for a in &found {
+        if a.path.is_none() || (a.id == "agy" && !settings.agy_opt_in) {
+            continue;
+        }
+        let label = agents::kind(a.id)
+            .map(|k| k.name.to_string())
+            .unwrap_or_else(|| a.id.to_string());
+        out.push(LocalProviderChoice {
+            key: format!("agent:{}", a.id),
+            label,
+            default_model: None,
+            models: Vec::new(),
+        });
+    }
+    (default_key, default_label, out)
 }
 
 /// The local AI of the app (set by the main window).
@@ -289,6 +368,55 @@ pub fn check_agent_allowed(agent: &str, settings: &AiSettings) -> Result<(), Pre
 /// Builds what runs the next message from the settings: the chosen key
 /// (read from the vault) or the chosen agent (located now).
 pub async fn prepare(store: &Store, settings: &AiSettings) -> Result<LocalRun, PrepareError> {
+    prepare_for(store, settings, None).await
+}
+
+/// Like [`prepare`], optionally overriding the target for this request
+/// (`"gemini"`, `"gemini::gemini-2.5-flash"`, `"custom::llama3.3"`, or `"agent:codex"`).
+pub async fn prepare_for(
+    store: &Store,
+    settings: &AiSettings,
+    requested: Option<&str>,
+) -> Result<LocalRun, PrepareError> {
+    if let Some(spec) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(agent_id) = spec.strip_prefix("agent:") {
+            check_agent_allowed(agent_id, settings)?;
+            let found = agents::locate().await;
+            let Some(agent) = found
+                .iter()
+                .find(|a| a.id == agent_id && a.path.is_some())
+            else {
+                return Err(PrepareError::NoAgent);
+            };
+            let path = agent.path.as_ref().ok_or(PrepareError::NoAgent)?;
+            let path_env = agents::child_path(&agents::search_dirs())
+                .map(|p| p.to_string_lossy().into_owned());
+            return Ok(LocalRun {
+                config: agent_config(agent.id, path, path_env),
+                chain: vec![ChainEntry::server(agent_provider(agent.id))],
+                agent: true,
+            });
+        }
+        let (prov, model_override) = split_spec(spec);
+        let secret = keys::secret(store, &prov)
+            .await
+            .map_err(|e| PrepareError::Other(e.to_string()))?
+            .ok_or(PrepareError::NoKey)?;
+        let model = model_override
+            .filter(|m| !m.is_empty())
+            .or(secret.model);
+        return Ok(LocalRun {
+            config: AiConfig::default(),
+            chain: vec![ChainEntry::own_with_url(
+                &prov,
+                model,
+                &secret.key,
+                secret.base_url,
+            )],
+            agent: false,
+        });
+    }
+
     let keys = keys::list(store)
         .await
         .map_err(|e| PrepareError::Other(e.to_string()))?;
@@ -296,20 +424,21 @@ pub async fn prepare(store: &Store, settings: &AiSettings) -> Result<LocalRun, P
     let target = local_target(settings, &keys, &found);
     let has_agent = found.iter().any(|a| a.path.is_some());
     match target {
-        Some(LocalTarget::ApiKey { provider, model }) => {
+        Some(LocalTarget::ApiKey {
+            provider, model, ..
+        }) => {
             let secret = keys::secret(store, &provider)
                 .await
                 .map_err(|e| PrepareError::Other(e.to_string()))?
                 .ok_or(PrepareError::NoKey)?;
             Ok(LocalRun {
                 config: AiConfig::default(),
-                chain: vec![ChainEntry {
-                    spec: match model {
-                        Some(m) => format!("{provider}::{m}"),
-                        None => provider,
-                    },
-                    own_key: Some(secret.key),
-                }],
+                chain: vec![ChainEntry::own_with_url(
+                    &provider,
+                    model,
+                    &secret.key,
+                    secret.base_url,
+                )],
                 agent: false,
             })
         }
@@ -448,11 +577,23 @@ impl LocalConversation {
 
     /// Adds the user's message and runs the agent in the background. The
     /// first message carries the context (mode, terminal, memories).
+    #[allow(dead_code)]
     pub fn send(
         self: &Arc<Self>,
         text: String,
         run: LocalRun,
         terminal: Option<Id>,
+    ) -> Result<(), String> {
+        self.send_with_effort(text, run, terminal, None)
+    }
+
+    /// Like [`Self::send`], with an optional reasoning effort override.
+    pub fn send_with_effort(
+        self: &Arc<Self>,
+        text: String,
+        run: LocalRun,
+        terminal: Option<Id>,
+        effort: Option<String>,
     ) -> Result<(), String> {
         if self.is_running() {
             return Err(t!("local_ai.error.busy").to_string());
@@ -468,7 +609,7 @@ impl LocalConversation {
         let cancel = CancellationToken::new();
         *self.cancel.lock() = cancel.clone();
         let this = self.clone();
-        tokio::spawn(async move { this.run(text, run, terminal, cancel).await });
+        tokio::spawn(async move { this.run(text, run, terminal, effort, cancel).await });
         Ok(())
     }
 
@@ -477,6 +618,7 @@ impl LocalConversation {
         text: String,
         run: LocalRun,
         terminal: Option<Id>,
+        effort: Option<String>,
         cancel: CancellationToken,
     ) {
         let first = self.state.lock().messages.is_empty();
@@ -535,7 +677,7 @@ impl LocalConversation {
             system: SYSTEM_PROMPT.to_string(),
             session_id: format!("ses_{}", self.id.simple()),
             max_steps: MAX_STEPS,
-            effort: None,
+            effort,
             mcp: mcp
                 .as_ref()
                 .map(|m| (m.url().to_string(), m.token().to_string())),
@@ -1091,10 +1233,12 @@ mod tests {
         config.providers.insert("openrouter".into(), provider);
         let run = LocalRun {
             config,
-            chain: vec![ChainEntry {
-                spec: "openrouter::test-model".into(),
-                own_key: Some(zeroize::Zeroizing::new("sk-test-123".into())),
-            }],
+            chain: vec![ChainEntry::own_with_url(
+                "openrouter",
+                Some("test-model".into()),
+                &zeroize::Zeroizing::new("sk-test-123".into()),
+                None,
+            )],
             agent: false,
         };
         conv.send("is the server ok?".into(), run, Some(session))

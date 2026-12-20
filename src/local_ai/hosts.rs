@@ -521,10 +521,12 @@ mod tests {
     #[async_trait]
     impl ChainSource for NoServer {
         async fn chain(&self, _: Id, _: Option<&str>) -> Result<Vec<ChainEntry>, AiError> {
-            Ok(vec![ChainEntry {
-                spec: "openrouter::test-model".into(),
-                own_key: Some(zeroize::Zeroizing::new(self.0.clone())),
-            }])
+            Ok(vec![ChainEntry::own_with_url(
+                "openrouter",
+                Some("test-model".into()),
+                &zeroize::Zeroizing::new(self.0.clone()),
+                None,
+            )])
         }
     }
 

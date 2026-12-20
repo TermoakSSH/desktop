@@ -95,6 +95,7 @@ pub enum LocalTarget {
     ApiKey {
         provider: String,
         model: Option<String>,
+        base_url: Option<String>,
     },
     /// An agent installed on this computer.
     Agent { agent: &'static str, path: PathBuf },
@@ -118,6 +119,7 @@ pub fn local_target(
             Some(LocalTarget::ApiKey {
                 provider: key.provider.clone(),
                 model: key.model.clone(),
+                base_url: key.base_url.clone(),
             })
         }
         LocalSource::Agent => {
@@ -190,6 +192,7 @@ mod tests {
         let key = |p: &str| LocalKeyInfo {
             provider: p.into(),
             model: Some(format!("{p}-model")),
+            base_url: None,
             hint: "1234".into(),
             updated_at: 0,
         };
@@ -205,7 +208,8 @@ mod tests {
             local_target(&s, &keys, &agents),
             Some(LocalTarget::ApiKey {
                 provider: "claude".into(),
-                model: Some("claude-model".into())
+                model: Some("claude-model".into()),
+                base_url: None,
             })
         );
         s.local_provider = Some("gpt".into());

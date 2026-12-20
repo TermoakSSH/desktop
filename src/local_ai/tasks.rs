@@ -58,6 +58,7 @@ fn to_json<T: serde::Serialize>(v: T) -> Result<Value, AiFailure> {
 }
 
 impl AiBackend {
+    #[allow(dead_code)]
     pub fn is_local(&self) -> bool {
         matches!(self, AiBackend::Local(_))
     }
@@ -98,10 +99,8 @@ impl AiBackend {
         match self {
             AiBackend::Server(api) => Ok(api.post::<Value>("/api/v1/ai/tasks", &body).await?),
             AiBackend::Local(e) => {
-                let mut req: CreateTask = serde_json::from_value(body)
+                let req: CreateTask = serde_json::from_value(body)
                     .map_err(|err| AiFailure::other(err.to_string()))?;
-                // The chain comes from Settings → AI.
-                req.provider = None;
                 to_json(
                     e.create_task(LOCAL_OWNER, req)
                         .await
@@ -113,15 +112,33 @@ impl AiBackend {
 
     /// Continues a conversation.
     pub async fn message(&self, id: Id, text: &str) -> Result<Value, AiFailure> {
+        self.message_with_options(id, text, None, None).await
+    }
+
+    /// Continues a conversation, optionally switching provider/model and/or
+    /// reasoning effort on the fly (`Some("")` resets to default).
+    pub async fn message_with_options(
+        &self,
+        id: Id,
+        text: &str,
+        provider: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<Value, AiFailure> {
         match self {
-            AiBackend::Server(api) => Ok(api
-                .post::<Value>(
-                    &format!("/api/v1/ai/tasks/{id}/messages"),
-                    &json!({"text": text}),
-                )
-                .await?),
+            AiBackend::Server(api) => {
+                let mut body = json!({"text": text});
+                if let Some(p) = provider {
+                    body["provider"] = json!(p);
+                }
+                if let Some(eff) = effort {
+                    body["effort"] = json!(eff);
+                }
+                Ok(api
+                    .post::<Value>(&format!("/api/v1/ai/tasks/{id}/messages"), &body)
+                    .await?)
+            }
             AiBackend::Local(e) => to_json(
-                e.send_message(LOCAL_OWNER, id, text)
+                e.send_message_with_options(LOCAL_OWNER, id, text, provider, effort)
                     .await
                     .map_err(local_failure)?,
             ),
@@ -253,10 +270,12 @@ mod tests {
     #[async_trait]
     impl ChainSource for MockChain {
         async fn chain(&self, _: Id, _: Option<&str>) -> Result<Vec<ChainEntry>, AiError> {
-            Ok(vec![ChainEntry {
-                spec: "openrouter::test-model".into(),
-                own_key: Some(zeroize::Zeroizing::new("sk-local-1".into())),
-            }])
+            Ok(vec![ChainEntry::own_with_url(
+                "openrouter",
+                Some("test-model".into()),
+                &zeroize::Zeroizing::new("sk-local-1".into()),
+                None,
+            )])
         }
     }
 

@@ -16,21 +16,40 @@ use zeroize::Zeroizing;
 
 /// Providers that accept your own key (same as on the server).
 pub const PROVIDERS: &[&str] = termoak_ai::OWN_KEY_PROVIDERS;
+/// Key of the user-defined OpenAI-compatible provider (Ollama, LM Studio, vLLM…).
+pub const CUSTOM_PROVIDER: &str = termoak_ai::CUSTOM_PROVIDER;
 
 /// Prefix of the `meta` entries (`desktop.ai.key.<provider>`).
 const META_PREFIX: &str = "desktop.ai.key.";
 
-/// Maximum length of a key and of a model name (as on the server).
+/// Maximum length of a key, model name, and custom base URL (as on the server).
 const MAX_KEY: usize = 512;
 const MAX_MODEL: usize = 128;
+const MAX_BASE_URL: usize = 512;
+
+/// Whether the provider requires a user-supplied base URL.
+pub fn requires_base_url(provider: &str) -> bool {
+    provider == CUSTOM_PROVIDER
+}
+
+/// Whether the API key can be empty (e.g. keyless local Ollama / LM Studio).
+pub fn key_optional(provider: &str) -> bool {
+    provider == CUSTOM_PROVIDER
+}
 
 /// Display name of a provider (product names, not translated).
 pub fn provider_label(provider: &str) -> &'static str {
     match provider {
         "claude" => "Anthropic (Claude)",
         "gpt" => "OpenAI",
+        "gemini" => "Google Gemini",
+        "deepseek" => "DeepSeek",
+        "mistral" => "Mistral",
+        "groq" => "Groq",
+        "xai" => "xAI (Grok)",
         "openrouter" => "OpenRouter",
         "opencode-api" => "OpenCode Go",
+        "custom" => "Custom (OpenAI-compatible)",
         _ => "",
     }
 }
@@ -57,7 +76,9 @@ pub struct LocalKeyInfo {
     pub provider: String,
     /// Chosen model (`None` = the provider's default).
     pub model: Option<String>,
-    /// Last 4 characters of the key.
+    /// Custom OpenAI-compatible base URL (`custom` provider only).
+    pub base_url: Option<String>,
+    /// Last 4 characters of the key (empty for keyless local endpoints).
     pub hint: String,
     pub updated_at: i64,
 }
@@ -67,6 +88,7 @@ pub struct LocalKeySecret {
     pub provider: String,
     pub key: Zeroizing<String>,
     pub model: Option<String>,
+    pub base_url: Option<String>,
 }
 
 impl std::fmt::Debug for LocalKeySecret {
@@ -75,6 +97,7 @@ impl std::fmt::Debug for LocalKeySecret {
             .field("provider", &self.provider)
             .field("key", &"***")
             .field("model", &self.model)
+            .field("base_url", &self.base_url)
             .finish()
     }
 }
@@ -85,6 +108,8 @@ struct Sealed {
     key: String,
     #[serde(default)]
     model: Option<String>,
+    #[serde(default)]
+    base_url: Option<String>,
     #[serde(default)]
     updated_at: i64,
 }
@@ -105,6 +130,8 @@ pub enum KeyError {
     InvalidKey,
     /// At most 128 characters.
     InvalidModel,
+    /// Invalid or missing custom endpoint URL.
+    InvalidBaseUrl,
     /// Only the model changes, but there is no saved key.
     NoKey,
     Store(CoreError),
@@ -116,6 +143,7 @@ impl std::fmt::Display for KeyError {
             KeyError::UnknownProvider => t!("error.unknown_provider"),
             KeyError::InvalidKey => t!("ai_settings.keys.invalid_key"),
             KeyError::InvalidModel => t!("ai_settings.keys.invalid_model"),
+            KeyError::InvalidBaseUrl => t!("ai_settings.keys.invalid_base_url"),
             KeyError::NoKey => t!("ai_settings.keys.key_required"),
             KeyError::Store(e) => return write!(f, "{e}"),
         };
@@ -133,6 +161,19 @@ impl From<CoreError> for KeyError {
 /// spaces (the server's rule).
 pub fn valid_key(key: &str) -> bool {
     !key.is_empty() && key.len() <= MAX_KEY && key.chars().all(|c| c.is_ascii_graphic())
+}
+
+/// A valid HTTP(S) base URL for a custom OpenAI-compatible endpoint.
+pub fn valid_base_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_BASE_URL || trimmed.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    match url::Url::parse(trimmed) {
+        Ok(u) => matches!(u.scheme(), "http" | "https") && u.host_str().is_some(),
+        Err(_) => false,
+    }
 }
 
 /// Last 4 characters of a key.
@@ -188,6 +229,7 @@ fn info(provider: &str, sealed: &Sealed) -> LocalKeyInfo {
     LocalKeyInfo {
         provider: provider.to_string(),
         model: sealed.model.clone(),
+        base_url: sealed.base_url.clone(),
         hint: key_hint(&sealed.key),
         updated_at: sealed.updated_at,
     }
@@ -213,17 +255,30 @@ pub async fn secret(store: &Store, provider: &str) -> Result<Option<LocalKeySecr
         provider: provider.to_string(),
         key: Zeroizing::new(s.key.clone()),
         model: s.model.clone(),
+        base_url: s.base_url.clone(),
     }))
 }
 
 /// Saves a key (replacing the stored one) with its model. With `key`
 /// `None`, only the model of the stored key changes. `model` empty or
 /// `None` = the provider's default.
+#[allow(dead_code)]
 pub async fn set(
     store: &Store,
     provider: &str,
     key: Option<&str>,
     model: Option<&str>,
+) -> Result<LocalKeyInfo, KeyError> {
+    set_with_url(store, provider, key, model, None).await
+}
+
+/// Saves a key, model, and (for `custom`) an OpenAI-compatible base URL.
+pub async fn set_with_url(
+    store: &Store,
+    provider: &str,
+    key: Option<&str>,
+    model: Option<&str>,
+    base_url: Option<&str>,
 ) -> Result<LocalKeyInfo, KeyError> {
     known(provider)?;
     let model = model
@@ -236,17 +291,34 @@ pub async fn set(
     {
         return Err(KeyError::InvalidModel);
     }
+    let existing = read(store, provider).await?;
+    let base_url = if requires_base_url(provider) {
+        let candidate = base_url
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .map(|u| u.trim_end_matches('/').to_string())
+            .or_else(|| existing.as_ref().and_then(|e| e.base_url.clone()));
+        match candidate {
+            Some(u) if valid_base_url(&u) => Some(u),
+            _ => return Err(KeyError::InvalidBaseUrl),
+        }
+    } else {
+        None
+    };
     let key = match key.map(str::trim) {
+        Some("") if key_optional(provider) => String::new(),
         Some(k) if valid_key(k) => k.to_string(),
         Some(_) => return Err(KeyError::InvalidKey),
-        None => match read(store, provider).await? {
+        None => match existing {
             Some(old) => old.key.clone(),
+            None if key_optional(provider) => String::new(),
             None => return Err(KeyError::NoKey),
         },
     };
     let sealed = Sealed {
         key,
         model,
+        base_url,
         updated_at: termoak_core::time::now_ms(),
     };
     write(store, provider, &sealed).await?;
@@ -265,27 +337,49 @@ pub async fn delete(store: &Store, provider: &str) -> Result<bool, CoreError> {
     Ok(had)
 }
 
-/// Checks a key with its provider, with a call that spends nothing (the
-/// same check the server does: list the models, or OpenRouter's `/key`).
-pub async fn check(provider: &str, key: &str) -> Result<(), String> {
+fn map_check_error(e: AiError) -> String {
+    match e {
+        AiError::Http {
+            status: 401 | 403, ..
+        } => t!("ai_settings.keys.test_rejected").to_string(),
+        AiError::Http {
+            status, message, ..
+        } => t!(
+            "ai_settings.keys.test_http",
+            status = status,
+            message = message
+        )
+        .to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Checks a key and optional custom endpoint URL with its provider, with a
+/// call that spends nothing (the same check the server does: list the models,
+/// or OpenRouter's `/key`).
+pub async fn check_with_url(
+    provider: &str,
+    key: &str,
+    base_url: Option<&str>,
+) -> Result<(), String> {
     let registry = termoak_ai::provider::Registry::new(termoak_ai::AiConfig::default());
     registry
-        .check_key(provider, key)
+        .check_key_with_url(provider, key, base_url)
         .await
-        .map_err(|e| match e {
-            AiError::Http {
-                status: 401 | 403, ..
-            } => t!("ai_settings.keys.test_rejected").to_string(),
-            AiError::Http {
-                status, message, ..
-            } => t!(
-                "ai_settings.keys.test_http",
-                status = status,
-                message = message
-            )
-            .to_string(),
-            other => other.to_string(),
-        })
+        .map_err(map_check_error)
+}
+
+/// Discovers available models from a provider / custom endpoint.
+pub async fn discover_models(
+    provider: &str,
+    key: &str,
+    base_url: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let registry = termoak_ai::provider::Registry::new(termoak_ai::AiConfig::default());
+    registry
+        .discover_models_for(provider, key, base_url)
+        .await
+        .map_err(map_check_error)
 }
 
 #[cfg(test)]
@@ -314,9 +408,47 @@ mod tests {
         for p in PROVIDERS {
             assert!(!provider_label(p).is_empty(), "{p}");
             let (default, models) = provider_models(p);
+            if requires_base_url(p) {
+                continue;
+            }
             assert!(default.is_some(), "{p}");
             assert_eq!(models.first(), default.as_ref(), "{p}");
         }
+    }
+
+    #[tokio::test]
+    async fn custom_provider_base_url_and_keyless_storage() {
+        let store = store();
+        assert!(matches!(
+            set_with_url(&store, CUSTOM_PROVIDER, None, Some("llama3.3"), None).await,
+            Err(KeyError::InvalidBaseUrl)
+        ));
+        let saved = set_with_url(
+            &store,
+            CUSTOM_PROVIDER,
+            None,
+            Some("llama3.3"),
+            Some("http://localhost:11434/v1/"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.hint, "");
+        assert_eq!(saved.model.as_deref(), Some("llama3.3"));
+        assert_eq!(saved.base_url.as_deref(), Some("http://localhost:11434/v1"));
+
+        let s = secret(&store, CUSTOM_PROVIDER).await.unwrap().unwrap();
+        assert_eq!(s.key.as_str(), "");
+        assert_eq!(s.base_url.as_deref(), Some("http://localhost:11434/v1"));
+
+        // Model-only update preserves saved base_url.
+        let updated = set_with_url(&store, CUSTOM_PROVIDER, None, Some("qwen2.5-coder"), None)
+            .await
+            .unwrap();
+        assert_eq!(updated.model.as_deref(), Some("qwen2.5-coder"));
+        assert_eq!(
+            updated.base_url.as_deref(),
+            Some("http://localhost:11434/v1")
+        );
     }
 
     #[tokio::test]

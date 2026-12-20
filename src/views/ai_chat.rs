@@ -33,7 +33,9 @@ use super::ai_ui::status::{
     progress, sort_hosts,
 };
 use super::ai_ui::{self as w, CodeActions, ToolView};
-use crate::local_ai::copilot::{LocalAiGlobal, LocalConversation, prepare};
+use crate::local_ai::copilot::{
+    LocalAiGlobal, LocalConversation, list_local_providers, prepare_for,
+};
 use crate::local_ai::tasks::{AiBackend, choose_backend};
 use crate::local_ai::{AiSettings, LocalSource, RunOn};
 use crate::runtime;
@@ -422,6 +424,80 @@ pub fn fix_banner(
         .into_any_element()
 }
 
+/// An AI provider offered in the quick picker (server or local).
+#[derive(Clone, Debug)]
+pub(crate) struct QuickProvider {
+    pub key: String,
+    pub label: String,
+    pub default_model: Option<String>,
+    pub models: Vec<String>,
+    pub available: bool,
+}
+
+/// Parses `GET /api/v1/ai/providers` into `(default_key, default_label, providers)`.
+pub(crate) fn parse_server_providers(v: &Value) -> (Option<String>, String, Vec<QuickProvider>) {
+    let default_key = v["default"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let mut out = Vec::new();
+    for p in v["providers"].as_array().into_iter().flatten() {
+        if p["hidden"].as_bool().unwrap_or(false) {
+            continue;
+        }
+        let key = p["key"].as_str().unwrap_or("").to_string();
+        if key.is_empty() {
+            continue;
+        }
+        let label = p["label"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&key)
+            .to_string();
+        let default_model = p["default_model"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let models = p["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m.as_str().filter(|s| !s.is_empty()).map(str::to_string))
+            .collect();
+        let available = p["available"].as_bool().unwrap_or(true);
+        out.push(QuickProvider {
+            key,
+            label,
+            default_model,
+            models,
+            available,
+        });
+    }
+    let default_label = default_key
+        .as_deref()
+        .and_then(|dk| out.iter().find(|p| p.key == dk).map(|p| p.label.clone()))
+        .or_else(|| default_key.clone())
+        .unwrap_or_default();
+    (default_key, default_label, out)
+}
+
+pub(crate) fn format_provider_spec(key: Option<&str>, model: Option<&str>) -> Option<String> {
+    let key = key.map(str::trim).filter(|s| !s.is_empty())?;
+    match model.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(m) => Some(format!("{key}::{m}")),
+        None => Some(key.to_string()),
+    }
+}
+
+pub(crate) fn effort_label(effort: Option<&str>) -> SharedString {
+    match effort {
+        Some("low") => t!("ai.effort.low"),
+        Some("medium") => t!("ai.effort.medium"),
+        Some("high") => t!("ai.effort.high"),
+        _ => t!("ai.effort"),
+    }
+}
+
 pub struct AiChat {
     model: Entity<AppModel>,
     /// Terminal of the copilot (without it, this is the AI section's conversation).
@@ -471,6 +547,15 @@ pub struct AiChat {
     quick: Option<QuickAnswer>,
     /// Quick explanations asked so far (an old answer is ignored).
     quick_gen: u64,
+    /// Providers available in the quick Provider/Model/Effort picker.
+    quick_providers: Vec<QuickProvider>,
+    quick_default_key: Option<String>,
+    quick_default_label: String,
+    quick_loaded_local: Option<bool>,
+    selected_provider: Option<String>,
+    selected_model: Option<String>,
+    selected_effort: Option<String>,
+    provider_dirty: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -530,18 +615,28 @@ impl AiChat {
                     ModelEvent::Server(v) if v["type"] == "ai" => this.on_event(v, window, cx),
                     // A conversation on this computer does not depend on the session.
                     ModelEvent::SessionChanged if this.local.is_none() => {
-                        this.set_task(None, window, cx)
+                        this.set_task(None, window, cx);
+                        this.refresh_providers(window, cx);
                     }
                     _ => {}
                 },
             ),
+            cx.observe_in(&model, window, |this, model, window, cx| {
+                let is_local = model.read(cx).ai_run_on() == RunOn::Local;
+                if this.quick_loaded_local != Some(is_local) {
+                    this.selected_provider = None;
+                    this.selected_model = None;
+                    this.provider_dirty = false;
+                    this.refresh_providers(window, cx);
+                }
+            }),
             cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { shift: false, .. } = ev {
                     this.send(window, cx);
                 }
             }),
         ];
-        Self {
+        let mut chat = Self {
             model,
             terminal,
             task: None,
@@ -570,8 +665,79 @@ impl AiChat {
             chips: Vec::new(),
             quick: None,
             quick_gen: 0,
+            quick_providers: Vec::new(),
+            quick_default_key: None,
+            quick_default_label: String::new(),
+            quick_loaded_local: None,
+            selected_provider: None,
+            selected_model: None,
+            selected_effort: None,
+            provider_dirty: false,
             _subs: subs,
+        };
+        chat.refresh_providers(window, cx);
+        chat
+    }
+
+    /// Loads the providers offered in the quick Provider/Model/Effort picker
+    /// (server providers in Server mode; saved local keys + installed agents in Local mode).
+    pub fn refresh_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_local = self.model.read(cx).ai_run_on() == RunOn::Local;
+        self.quick_loaded_local = Some(is_local);
+        if is_local {
+            let Some(store) = cx.try_global::<LocalAiGlobal>().map(|g| g.0.store.clone()) else {
+                self.quick_providers.clear();
+                return;
+            };
+            let settings = self.model.read(cx).settings.ai.clone();
+            runtime::run_in(
+                cx,
+                window,
+                async move {
+                    Ok::<_, std::convert::Infallible>(list_local_providers(&store, &settings).await)
+                },
+                |this, res, _, cx| {
+                    if let Ok((def_key, def_label, items)) = res {
+                        this.quick_default_key = def_key;
+                        this.quick_default_label = def_label;
+                        this.quick_providers = items
+                            .into_iter()
+                            .map(|p| QuickProvider {
+                                key: p.key,
+                                label: p.label,
+                                default_model: p.default_model,
+                                models: p.models,
+                                available: true,
+                            })
+                            .collect();
+                        cx.notify();
+                    }
+                },
+            );
+            return;
         }
+        let api = match self.backend(cx) {
+            Some(AiBackend::Server(api)) => Some(api),
+            _ => self.model.read(cx).ai_api(),
+        };
+        let Some(api) = api else {
+            self.quick_providers.clear();
+            return;
+        };
+        runtime::run_in(
+            cx,
+            window,
+            async move { api.get::<Value>("/api/v1/ai/providers").await },
+            |this, res, _, cx| {
+                if let Ok(v) = res {
+                    let (def_key, def_label, items) = parse_server_providers(&v);
+                    this.quick_default_key = def_key;
+                    this.quick_default_label = def_label;
+                    this.quick_providers = items;
+                    cx.notify();
+                }
+            },
+        );
     }
 
     /// Takes the terminal's context again (host, directory, last command,
@@ -695,6 +861,12 @@ impl AiChat {
         self.live.clear();
         self.live_text.clear();
         self.live_reasoning.clear();
+        self.provider_dirty = false;
+        if id.is_some() {
+            self.selected_provider = None;
+            self.selected_model = None;
+            self.selected_effort = None;
+        }
         if let Some(id) = id {
             self.load(id, window, cx);
         }
@@ -709,6 +881,17 @@ impl AiChat {
             LiveItem::Tool { call_id, .. } => !detail.has_result(call_id),
             LiveItem::Notice(_) => false,
         });
+        if !self.provider_dirty
+            && self.selected_provider.is_none()
+            && !detail.summary.provider.is_empty()
+            && detail.summary.provider != "auto"
+        {
+            let (p, m) = termoak_ai::config::split_spec(&detail.summary.provider);
+            if self.quick_providers.iter().any(|qp| qp.key == p) {
+                self.selected_provider = Some(p);
+                self.selected_model = m.filter(|s| !s.is_empty());
+            }
+        }
         self.stamp(&detail);
         self.load_error = None;
         cx.emit(AiChatEvent::Summary(detail.summary.clone()));
@@ -856,18 +1039,39 @@ impl AiChat {
         }
         // The terminal's context the user left (secrets already hidden).
         let prompt = format!("{}{prompt}", self.chips_block(cx));
+        let spec = format_provider_spec(
+            self.selected_provider.as_deref(),
+            self.selected_model.as_deref(),
+        );
+        let chosen_effort = self.selected_effort.clone();
+        let dirty = self.provider_dirty;
         self.sending = true;
         cx.notify();
         match self.task {
             Some(id) => runtime::run_in(
                 cx,
                 window,
-                async move { Ok::<_, std::convert::Infallible>(backend.message(id, &prompt).await) },
+                async move {
+                    let res = if dirty {
+                        backend
+                            .message_with_options(
+                                id,
+                                &prompt,
+                                Some(spec.as_deref().unwrap_or("")),
+                                Some(chosen_effort.as_deref().unwrap_or("")),
+                            )
+                            .await
+                    } else {
+                        backend.message(id, &prompt).await
+                    };
+                    Ok::<_, std::convert::Infallible>(res)
+                },
                 move |this, res, window, cx| {
                     this.sending = false;
                     match ai_result(res) {
                         Ok(_) => {
                             this.blocked = None;
+                            this.provider_dirty = false;
                             this.chips.clear();
                             this.input.update(cx, |i, cx| i.set_value("", window, cx));
                             this.load(id, window, cx);
@@ -885,6 +1089,12 @@ impl AiChat {
                     "title": truncate(&text, 60),
                     "mode": self.mode,
                 });
+                if let Some(p) = spec {
+                    body["provider"] = json!(p);
+                }
+                if let Some(eff) = chosen_effort {
+                    body["effort"] = json!(eff);
+                }
                 if let Some(c) = &context {
                     // The server does not know a device-only host.
                     let synced =
@@ -909,6 +1119,7 @@ impl AiChat {
                         match ai_result(res) {
                             Ok(v) => {
                                 this.blocked = None;
+                                this.provider_dirty = false;
                                 this.chips.clear();
                                 this.input.update(cx, |i, cx| i.set_value("", window, cx));
                                 if let Some(t) = TaskSummary::from(&v) {
@@ -1001,6 +1212,11 @@ impl AiChat {
             return;
         };
         let settings = self.model.read(cx).settings.ai.clone();
+        let spec = format_provider_spec(
+            self.selected_provider.as_deref(),
+            self.selected_model.as_deref(),
+        );
+        let chosen_effort = self.selected_effort.clone();
         // The terminal's context the user left (secrets already hidden).
         let text = format!("{}{text}", self.chips_block(cx));
         self.sending = true;
@@ -1010,8 +1226,10 @@ impl AiChat {
             cx,
             window,
             async move {
-                let res = match prepare(&store, &settings).await {
-                    Ok(run) => conv.send(text, run, terminal).map_err(|e| (false, e)),
+                let res = match prepare_for(&store, &settings, spec.as_deref()).await {
+                    Ok(run) => conv
+                        .send_with_effort(text, run, terminal, chosen_effort)
+                        .map_err(|e| (false, e)),
                     Err(e) => Err((e.fix_in_settings(), e.to_string())),
                 };
                 Ok::<_, std::convert::Infallible>(res)
@@ -3066,14 +3284,206 @@ impl AiChat {
             .into_any_element()
     }
 
+    /// Quick Provider / Model / Effort picker right above the chat box.
+    fn render_quick_model_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.quick_providers.iter().any(|p| p.available) {
+            return None;
+        }
+        let active = self
+            .selected_provider
+            .as_deref()
+            .and_then(|k| self.quick_providers.iter().find(|p| p.key == k))
+            .or_else(|| {
+                self.quick_default_key
+                    .as_deref()
+                    .and_then(|k| self.quick_providers.iter().find(|p| p.key == k))
+            });
+        let provider_label: SharedString = active
+            .map(|p| SharedString::from(p.label.clone()))
+            .unwrap_or_else(|| t!("ai.provider_default"));
+        let providers = self.quick_providers.clone();
+        let default_label = self.quick_default_label.clone();
+        let sel_provider = self.selected_provider.clone();
+        let me_p = cx.entity().downgrade();
+
+        let provider_btn = Button::new("ai-chat-provider")
+            .xsmall()
+            .ghost()
+            .icon(ui::icon(IconName::Sparkles))
+            .label(provider_label)
+            .selected(self.selected_provider.is_some())
+            .tooltip(t!("ai.provider"))
+            .dropdown_menu(move |mut menu, _, _| {
+                let default_text = if default_label.is_empty() {
+                    t!("ai.provider_default")
+                } else {
+                    t!("ai.provider_default_named", provider = default_label)
+                };
+                let me = me_p.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(default_text)
+                        .checked(sel_provider.is_none())
+                        .on_click(move |_, _, cx| {
+                            if let Some(me) = me.upgrade() {
+                                me.update(cx, |c, cx| {
+                                    c.selected_provider = None;
+                                    c.selected_model = None;
+                                    c.provider_dirty = true;
+                                    cx.notify();
+                                });
+                            }
+                        }),
+                );
+                for p in &providers {
+                    let me = me_p.clone();
+                    let key = p.key.clone();
+                    let text: SharedString = if p.available {
+                        SharedString::from(p.label.clone())
+                    } else {
+                        t!("ai.provider_unavailable", provider = p.label)
+                    };
+                    menu = menu.item(
+                        PopupMenuItem::new(text)
+                            .checked(sel_provider.as_deref() == Some(p.key.as_str()))
+                            .disabled(!p.available)
+                            .on_click(move |_, _, cx| {
+                                if let Some(me) = me.upgrade() {
+                                    let key = key.clone();
+                                    me.update(cx, |c, cx| {
+                                        c.selected_provider = Some(key);
+                                        c.selected_model = None;
+                                        c.provider_dirty = true;
+                                        cx.notify();
+                                    });
+                                }
+                            }),
+                    );
+                }
+                menu
+            });
+
+        let model_btn = active.filter(|p| !p.models.is_empty()).map(|p| {
+            let p_key = p.key.clone();
+            let p_default = p.default_model.clone();
+            let p_models = p.models.clone();
+            let sel_model = self.selected_model.clone();
+            let label: SharedString = self
+                .selected_model
+                .clone()
+                .or_else(|| p.default_model.clone())
+                .map(SharedString::from)
+                .unwrap_or_else(|| t!("ai.model_default"));
+            let me_m = cx.entity().downgrade();
+            Button::new("ai-chat-model")
+                .xsmall()
+                .ghost()
+                .icon(ui::icon(IconName::Bot))
+                .label(label)
+                .selected(self.selected_model.is_some())
+                .tooltip(t!("ai.model"))
+                .dropdown_menu(move |mut menu, _, _| {
+                    let def_text = match &p_default {
+                        Some(m) => t!("ai.model_default_named", model = m),
+                        None => t!("ai.model_default"),
+                    };
+                    let me = me_m.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(def_text)
+                            .checked(sel_model.is_none())
+                            .on_click(move |_, _, cx| {
+                                if let Some(me) = me.upgrade() {
+                                    me.update(cx, |c, cx| {
+                                        c.selected_model = None;
+                                        c.provider_dirty = true;
+                                        cx.notify();
+                                    });
+                                }
+                            }),
+                    );
+                    for m in &p_models {
+                        let me = me_m.clone();
+                        let model_val = m.clone();
+                        let key_val = p_key.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(m.clone())
+                                .checked(sel_model.as_deref() == Some(m.as_str()))
+                                .on_click(move |_, _, cx| {
+                                    if let Some(me) = me.upgrade() {
+                                        let model_val = model_val.clone();
+                                        let key_val = key_val.clone();
+                                        me.update(cx, |c, cx| {
+                                            if c.selected_provider.is_none() {
+                                                c.selected_provider = Some(key_val);
+                                            }
+                                            c.selected_model = Some(model_val);
+                                            c.provider_dirty = true;
+                                            cx.notify();
+                                        });
+                                    }
+                                }),
+                        );
+                    }
+                    menu
+                })
+        });
+
+        let sel_effort = self.selected_effort.clone();
+        let me_e = cx.entity().downgrade();
+        let effort_btn = Button::new("ai-chat-effort")
+            .xsmall()
+            .ghost()
+            .icon(ui::icon(IconName::Gauge))
+            .label(effort_label(self.selected_effort.as_deref()))
+            .selected(self.selected_effort.is_some())
+            .tooltip(t!("ai.effort"))
+            .dropdown_menu(move |mut menu, _, _| {
+                let choices: [(Option<&'static str>, SharedString); 4] = [
+                    (None, t!("ai.effort.default")),
+                    (Some("low"), t!("ai.effort.low")),
+                    (Some("medium"), t!("ai.effort.medium")),
+                    (Some("high"), t!("ai.effort.high")),
+                ];
+                for (val, label) in choices {
+                    let me = me_e.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .checked(sel_effort.as_deref() == val)
+                            .on_click(move |_, _, cx| {
+                                if let Some(me) = me.upgrade() {
+                                    me.update(cx, |c, cx| {
+                                        c.selected_effort = val.map(str::to_string);
+                                        c.provider_dirty = true;
+                                        cx.notify();
+                                    });
+                                }
+                            }),
+                    );
+                }
+                menu
+            });
+
+        Some(
+            h_flex()
+                .gap_1()
+                .items_center()
+                .flex_wrap()
+                .child(provider_btn)
+                .children(model_btn)
+                .child(effort_btn)
+                .into_any_element(),
+        )
+    }
+
     /// The box to write in, with Send and how to send.
     fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let copilot = self.terminal.is_some();
         let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
+        let quick_bar = self.render_quick_model_bar(cx);
         let theme = cx.theme();
         v_flex()
             .p_3()
             .gap_1()
+            .children(quick_bar)
             .child(
                 h_flex()
                     .w_full()
