@@ -8446,8 +8446,8 @@ dependencies = [
 
 [[package]]
 name = "termoak-ai"
-version = "0.7.0-next.12"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.7.0-next.12#e7dfbdb1deaafed7550d53340c1db18b35ebe88d"
+version = "0.7.0"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.7.0#12b6b230b2866eb411322ee9a3610f1d8be9b16c"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -8472,8 +8472,8 @@ dependencies = [
 
 [[package]]
 name = "termoak-client"
-version = "0.7.0-next.12"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.7.0-next.12#e7dfbdb1deaafed7550d53340c1db18b35ebe88d"
+version = "0.7.0"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.7.0#12b6b230b2866eb411322ee9a3610f1d8be9b16c"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -8503,8 +8503,8 @@ dependencies = [
 
 [[package]]
 name = "termoak-core"
-version = "0.7.0-next.12"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.7.0-next.12#e7dfbdb1deaafed7550d53340c1db18b35ebe88d"
+version = "0.7.0"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.7.0#12b6b230b2866eb411322ee9a3610f1d8be9b16c"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -8535,7 +8535,7 @@ dependencies = [
 
 [[package]]
 name = "termoak-desktop"
-version = "0.7.0-next.5"
+version = "0.7.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -8587,8 +8587,8 @@ dependencies = [
 
 [[package]]
 name = "termoak-ssh"
-version = "0.7.0-next.12"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.7.0-next.12#e7dfbdb1deaafed7550d53340c1db18b35ebe88d"
+version = "0.7.0"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.7.0#12b6b230b2866eb411322ee9a3610f1d8be9b16c"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -8611,8 +8611,8 @@ dependencies = [
 
 [[package]]
 name = "termoak-update"
-version = "0.7.0-next.12"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.7.0-next.12#e7dfbdb1deaafed7550d53340c1db18b35ebe88d"
+version = "0.7.0"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.7.0#12b6b230b2866eb411322ee9a3610f1d8be9b16c"
 dependencies = [
  "base64 0.22.1",
  "chrono",

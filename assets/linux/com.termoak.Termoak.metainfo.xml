@@ -83,6 +83,18 @@
   </screenshots>
 
   <releases>
+    <release version="0.7.0" date="2026-12-20">
+      <url type="details">https://github.com/TermoakSSH/desktop/releases/tag/desktop-v0.7.0</url>
+      <description>
+        <ul>
+          <li>Private networks on the server: WireGuard, Tailscale/Headscale and ZeroTier, with member import and host testing</li>
+          <li>FIDO2 / WebAuthn SSH security keys (sk-ed25519, sk-ecdsa) and snippet variables</li>
+          <li>Optional end-to-end encrypted vaults with 24-word BIP39 recovery phrase and device pairing</li>
+          <li>Team SSH certificate authority, just-in-time access approvals, fine-grained roles, policies, OIDC SSO and extended audit logs</li>
+          <li>Web Push / UnifiedPush notifications</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.6.0" date="2026-10-08">
       <url type="details">https://github.com/TermoakSSH/desktop/releases/tag/desktop-v0.6.0</url>
       <description>
