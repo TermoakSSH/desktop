@@ -72,4 +72,3 @@ modules:
           tag-pattern: ^desktop-v([\d.]+)$
       # Crates of Cargo.lock (flatpak-builder-tools' flatpak-cargo-generator).
       - cargo-sources.json
-        use-git: true
