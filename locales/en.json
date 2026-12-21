@@ -3613,5 +3613,19 @@
   "workspaces.save_title": "Save as workspace",
   "workspaces.saved": "Workspace “%{name}” saved",
   "workspaces.tab_count_one": "%{count} tab",
-  "workspaces.tab_count_other": "%{count} tabs"
+  "workspaces.tab_count_other": "%{count} tabs",
+  "ops.tab.ports": "Ports",
+  "ops.tab.firewall": "Firewall",
+  "ops.tab.cron": "Cron",
+  "ops.ports.unavailable": "Could not inspect listening ports (ss/netstat/lsof not found).",
+  "ops.ports.local_only": "Localhost",
+  "ops.ports.local_badge": "local",
+  "ops.ports.exposed_badge": "public",
+  "ops.ports.tunnel": "Tunnel",
+  "ops.ports.copy_tunnel": "Copy SSH tunnel",
+  "ops.ports.tunnel_started": "Local SSH tunnel active & copied",
+  "ops.ports.tunnel_copied": "Copied to clipboard",
+  "ops.ports.tunnel_stopped": "Tunnel stopped",
+  "ops.firewall.unavailable": "No supported firewall detected (ufw / firewalld) or requires sudo.",
+  "ops.cron.empty": "No cron jobs or systemd timers found."
 }

@@ -15,10 +15,11 @@ use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
 use termoak_client::ApiClient;
 use termoak_core::Id;
+use termoak_core::model::ForwardKind;
 use termoak_ssh::{
-    Connection, ContainerAction, HostMetrics, OpsActionResult, OpsLogOutput, OpsSnapshot,
-    ServiceAction, collect_metrics, docker_action, docker_logs, list_ops, systemd_action,
-    systemd_logs, tail_file,
+    Connection, ContainerAction, ForwardHandle, ForwardSpec, HostMetrics, OpsActionResult,
+    OpsLogOutput, OpsSnapshot, ServiceAction, collect_metrics, docker_action, docker_logs,
+    list_ops, systemd_action, systemd_logs, tail_file,
 };
 
 use crate::runtime;
@@ -160,12 +161,16 @@ pub fn format_uptime(secs: u64) -> String {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpsTab {
+    Ports,
     Docker,
     Systemd,
+    Firewall,
+    Cron,
     Tail,
 }
 
-/// Interactive Ops drawer/panel: Docker containers, systemd services, and live
+/// Interactive Ops drawer/panel: listening ports (+ 1-click live SSH tunnel),
+/// Docker containers, systemd services, firewall, cron/timers, and live
 /// filtered log viewer (`tail -f`).
 pub struct HostOpsPanel {
     source: OpsSource,
@@ -175,6 +180,8 @@ pub struct HostOpsPanel {
     error: Option<String>,
     only_failed: bool,
     use_sudo: bool,
+    ports_local_only: bool,
+    active_forwards: Vec<(u16, String, ForwardHandle)>,
     search: Entity<InputState>,
     log_title: Option<String>,
     log_lines: String,
@@ -222,7 +229,7 @@ impl HostOpsPanel {
         let tab = if initial_tail_path.is_some() {
             OpsTab::Tail
         } else {
-            OpsTab::Docker
+            OpsTab::Ports
         };
         let mut panel = Self {
             source,
@@ -232,6 +239,8 @@ impl HostOpsPanel {
             error: None,
             only_failed: false,
             use_sudo: false,
+            ports_local_only: false,
+            active_forwards: Vec::new(),
             search,
             log_title: None,
             log_lines: String::new(),
@@ -430,6 +439,83 @@ impl HostOpsPanel {
         cx.notify();
     }
 
+    fn open_quick_tunnel(
+        &mut self,
+        remote_addr: String,
+        remote_port: u16,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dest = if remote_addr == "0.0.0.0" || remote_addr == "::" || remote_addr.is_empty() {
+            "127.0.0.1".to_string()
+        } else {
+            remote_addr
+        };
+        match &self.source {
+            OpsSource::Direct(conn) => {
+                let conn = conn.clone();
+                let dest_clone = dest.clone();
+                runtime::run_in(
+                    cx,
+                    window,
+                    async move {
+                        let preferred = ForwardSpec {
+                            kind: ForwardKind::Local,
+                            bind_address: "127.0.0.1".into(),
+                            bind_port: remote_port,
+                            dest_host: Some(dest_clone.clone()),
+                            dest_port: Some(remote_port),
+                        };
+                        match conn.start_forward(preferred).await {
+                            Ok(h) => Ok(h),
+                            Err(_) => conn
+                                .start_forward(ForwardSpec {
+                                    kind: ForwardKind::Local,
+                                    bind_address: "127.0.0.1".into(),
+                                    bind_port: 0,
+                                    dest_host: Some(dest_clone),
+                                    dest_port: Some(remote_port),
+                                })
+                                .await
+                                .map_err(|e| e.to_string()),
+                        }
+                    },
+                    move |this, res, window, cx| match res {
+                        Ok(handle) => {
+                            let local = format!("127.0.0.1:{}", handle.bound_port);
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(local.clone()));
+                            ui::success(
+                                window,
+                                cx,
+                                format!("{} ({local})", t!("ops.ports.tunnel_started")),
+                            );
+                            this.active_forwards.push((remote_port, dest.clone(), handle));
+                            cx.notify();
+                        }
+                        Err(e) => ui::error(window, cx, e),
+                    },
+                );
+            }
+            OpsSource::Server { .. } => {
+                let cmd = format!("ssh -L {remote_port}:{dest}:{remote_port} <host>");
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(cmd));
+                ui::success(window, cx, t!("ops.ports.tunnel_copied"));
+            }
+        }
+    }
+
+    fn stop_quick_tunnel(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.active_forwards.len() {
+            return;
+        }
+        let (_, _, handle) = self.active_forwards.remove(index);
+        runtime::handle(cx).spawn(async move {
+            handle.stop().await;
+        });
+        ui::success(window, cx, t!("ops.ports.tunnel_stopped"));
+        cx.notify();
+    }
+
     fn filtered_logs(&self, cx: &App) -> String {
         let q = self.log_filter.read(cx).value().trim().to_lowercase();
         if q.is_empty() {
@@ -446,8 +532,11 @@ impl HostOpsPanel {
 impl Render for HostOpsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body: AnyElement = match self.tab {
+            OpsTab::Ports => self.render_ports(cx),
             OpsTab::Docker => self.render_docker(cx),
             OpsTab::Systemd => self.render_systemd(cx),
+            OpsTab::Firewall => self.render_firewall(cx),
+            OpsTab::Cron => self.render_cron(cx),
             OpsTab::Tail => self.render_tail(cx),
         };
         let theme_border = cx.theme().border;
@@ -457,75 +546,126 @@ impl Render for HostOpsPanel {
         let theme_danger = cx.theme().danger;
         let theme_radius = cx.theme().radius;
         let on_close = self.on_close.clone();
-        let header = h_flex()
+        let header = v_flex()
             .px_3()
             .py_2()
-            .gap_2()
-            .items_center()
+            .gap_1p5()
             .border_b_1()
             .border_color(theme_border)
-            .child(ui::icon(IconName::Layers).size(px(15.)).text_color(theme_primary))
-            .child(div().font_semibold().text_sm().child(t!("ops.short")))
             .child(
-                Button::new("ops-tab-docker")
-                    .xsmall()
-                    .map(|b| if self.tab == OpsTab::Docker { b.primary() } else { b.ghost() })
-                    .label("Docker")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.tab = OpsTab::Docker;
-                        this.set_tail_follow(false, window, cx);
-                        if this.snapshot.is_none() {
-                            this.refresh(window, cx);
-                        }
-                        cx.notify();
-                    })),
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(ui::icon(IconName::Layers).size(px(15.)).text_color(theme_primary))
+                    .child(div().font_semibold().text_sm().child(t!("ops.short")))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("ops-refresh")
+                            .xsmall()
+                            .ghost()
+                            .icon(ui::icon(IconName::RefreshCw))
+                            .loading(self.loading)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                if this.tab == OpsTab::Tail {
+                                    this.fetch_tail(window, cx);
+                                } else {
+                                    this.refresh(window, cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("ops-close")
+                            .xsmall()
+                            .ghost()
+                            .icon(ui::icon(IconName::X))
+                            .on_click(move |_: &ClickEvent, window, cx| on_close(window, cx)),
+                    ),
             )
             .child(
-                Button::new("ops-tab-systemd")
-                    .xsmall()
-                    .map(|b| if self.tab == OpsTab::Systemd { b.primary() } else { b.ghost() })
-                    .label("systemd")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.tab = OpsTab::Systemd;
-                        this.set_tail_follow(false, window, cx);
-                        if this.snapshot.is_none() {
-                            this.refresh(window, cx);
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("ops-tab-tail")
-                    .xsmall()
-                    .map(|b| if self.tab == OpsTab::Tail { b.primary() } else { b.ghost() })
-                    .label(t!("ops.tab.tail"))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.tab = OpsTab::Tail;
-                        this.fetch_tail(window, cx);
-                        cx.notify();
-                    })),
-            )
-            .child(div().flex_1())
-            .child(
-                Button::new("ops-refresh")
-                    .xsmall()
-                    .ghost()
-                    .icon(ui::icon(IconName::RefreshCw))
-                    .loading(self.loading)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        if this.tab == OpsTab::Tail {
-                            this.fetch_tail(window, cx);
-                        } else {
-                            this.refresh(window, cx);
-                        }
-                    })),
-            )
-            .child(
-                Button::new("ops-close")
-                    .xsmall()
-                    .ghost()
-                    .icon(ui::icon(IconName::X))
-                    .on_click(move |_: &ClickEvent, window, cx| on_close(window, cx)),
+                h_flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(
+                        Button::new("ops-tab-ports")
+                            .xsmall()
+                            .map(|b| if self.tab == OpsTab::Ports { b.primary() } else { b.ghost() })
+                            .label(t!("ops.tab.ports"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.tab = OpsTab::Ports;
+                                this.set_tail_follow(false, window, cx);
+                                if this.snapshot.is_none() {
+                                    this.refresh(window, cx);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("ops-tab-docker")
+                            .xsmall()
+                            .map(|b| if self.tab == OpsTab::Docker { b.primary() } else { b.ghost() })
+                            .label("Docker")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.tab = OpsTab::Docker;
+                                this.set_tail_follow(false, window, cx);
+                                if this.snapshot.is_none() {
+                                    this.refresh(window, cx);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("ops-tab-systemd")
+                            .xsmall()
+                            .map(|b| if self.tab == OpsTab::Systemd { b.primary() } else { b.ghost() })
+                            .label("systemd")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.tab = OpsTab::Systemd;
+                                this.set_tail_follow(false, window, cx);
+                                if this.snapshot.is_none() {
+                                    this.refresh(window, cx);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("ops-tab-firewall")
+                            .xsmall()
+                            .map(|b| if self.tab == OpsTab::Firewall { b.primary() } else { b.ghost() })
+                            .label(t!("ops.tab.firewall"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.tab = OpsTab::Firewall;
+                                this.set_tail_follow(false, window, cx);
+                                if this.snapshot.is_none() {
+                                    this.refresh(window, cx);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("ops-tab-cron")
+                            .xsmall()
+                            .map(|b| if self.tab == OpsTab::Cron { b.primary() } else { b.ghost() })
+                            .label(t!("ops.tab.cron"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.tab = OpsTab::Cron;
+                                this.set_tail_follow(false, window, cx);
+                                if this.snapshot.is_none() {
+                                    this.refresh(window, cx);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("ops-tab-tail")
+                            .xsmall()
+                            .map(|b| if self.tab == OpsTab::Tail { b.primary() } else { b.ghost() })
+                            .label(t!("ops.tab.tail"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.tab = OpsTab::Tail;
+                                this.fetch_tail(window, cx);
+                                cx.notify();
+                            })),
+                    ),
             );
 
         let log_box = (self.tab != OpsTab::Tail && self.log_title.is_some()).then(|| {
@@ -585,6 +725,334 @@ impl Render for HostOpsPanel {
 }
 
 impl HostOpsPanel {
+    fn render_ports(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme_radius = cx.theme().radius;
+        let theme_border = cx.theme().border;
+        let theme_bg = cx.theme().background;
+        let theme_success = cx.theme().success;
+        let theme_warning = cx.theme().warning;
+        let theme_muted = cx.theme().muted_foreground;
+        let Some(snap) = &self.snapshot else {
+            return div()
+                .p_4()
+                .text_xs()
+                .text_color(theme_muted)
+                .child(t!("ops.loading"))
+                .into_any_element();
+        };
+        if !snap.ports.available {
+            return div()
+                .p_4()
+                .text_xs()
+                .text_color(theme_muted)
+                .child(t!("ops.ports.unavailable"))
+                .into_any_element();
+        }
+        let q = self.search.read(cx).value().trim().to_lowercase();
+        let is_direct = matches!(self.source, OpsSource::Direct(_));
+        let active_banners: Vec<_> = self
+            .active_forwards
+            .iter()
+            .enumerate()
+            .map(|(idx, (rport, dest, h))| {
+                let local = format!("127.0.0.1:{}", h.bound_port);
+                let local_copy = local.clone();
+                h_flex()
+                    .gap_1p5()
+                    .p_1p5()
+                    .items_center()
+                    .rounded(theme_radius)
+                    .border_1()
+                    .border_color(theme_success)
+                    .bg(theme_bg)
+                    .child(ui::pill(local, theme_success))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme_muted)
+                            .flex_1()
+                            .child(format!("→ {dest}:{rport}")),
+                    )
+                    .child(
+                        Button::new(("ops-fw-copy", idx))
+                            .xsmall()
+                            .ghost()
+                            .icon(ui::icon(IconName::Copy))
+                            .on_click(move |_: &ClickEvent, window, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    local_copy.clone(),
+                                ));
+                                ui::success(window, cx, t!("ops.ports.tunnel_copied"));
+                            }),
+                    )
+                    .child(
+                        Button::new(("ops-fw-stop", idx))
+                            .xsmall()
+                            .ghost()
+                            .icon(ui::icon(IconName::X))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.stop_quick_tunnel(idx, window, cx);
+                            })),
+                    )
+            })
+            .collect();
+
+        let rows: Vec<_> = snap
+            .ports
+            .ports
+            .iter()
+            .filter(|p| !self.ports_local_only || p.local_only)
+            .filter(|p| {
+                q.is_empty()
+                    || p.port.to_string().contains(&q)
+                    || p.process.to_lowercase().contains(&q)
+                    || p.address.to_lowercase().contains(&q)
+                    || p.proto.to_lowercase().contains(&q)
+            })
+            .enumerate()
+            .map(|(i, p)| {
+                let is_tcp = p.proto.starts_with("tcp");
+                let addr = p.address.clone();
+                let port = p.port;
+                let meta = match (p.process.is_empty(), p.pid) {
+                    (false, Some(pid)) => format!("{}:{} · {} (PID {pid})", p.address, p.port, p.process),
+                    (false, None) => format!("{}:{} · {}", p.address, p.port, p.process),
+                    (true, Some(pid)) => format!("{}:{} · PID {pid}", p.address, p.port),
+                    (true, None) => format!("{}:{}", p.address, p.port),
+                };
+                h_flex()
+                    .gap_2()
+                    .p_2()
+                    .items_center()
+                    .rounded(theme_radius)
+                    .border_1()
+                    .border_color(theme_border)
+                    .bg(theme_bg)
+                    .child(
+                        v_flex()
+                            .gap_0p5()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .items_center()
+                                    .child(div().text_sm().font_semibold().child(format!(":{}", p.port)))
+                                    .child(ui::pill(
+                                        p.proto.clone(),
+                                        if is_tcp { theme_success } else { theme_muted },
+                                    ))
+                                    .child(ui::pill(
+                                        if p.local_only {
+                                            t!("ops.ports.local_badge")
+                                        } else {
+                                            t!("ops.ports.exposed_badge")
+                                        },
+                                        if p.local_only { theme_warning } else { theme_muted },
+                                    )),
+                            )
+                            .child(div().text_xs().text_color(theme_muted).child(meta)),
+                    )
+                    .when(is_tcp, |this| {
+                        this.child(
+                            Button::new(("ops-port-tun", i))
+                                .xsmall()
+                                .map(|b| if is_direct { b.primary() } else { b.ghost() })
+                                .label(if is_direct {
+                                    t!("ops.ports.tunnel")
+                                } else {
+                                    t!("ops.ports.copy_tunnel")
+                                })
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.open_quick_tunnel(addr.clone(), port, window, cx);
+                                })),
+                        )
+                    })
+            })
+            .collect();
+
+        v_flex()
+            .size_full()
+            .p_2()
+            .gap_2()
+            .when(!active_banners.is_empty(), |this| {
+                this.child(v_flex().gap_1().children(active_banners))
+            })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().child(Input::new(&self.search).small()))
+                    .child(
+                        Switch::new("ops-ports-local")
+                            .small()
+                            .label(t!("ops.ports.local_only"))
+                            .checked(self.ports_local_only)
+                            .on_click(cx.listener(|this, v: &bool, _, cx| {
+                                this.ports_local_only = *v;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .id("ops-ports-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .gap_1p5()
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+
+    fn render_firewall(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let Some(snap) = &self.snapshot else {
+            return div()
+                .p_4()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(t!("ops.loading"))
+                .into_any_element();
+        };
+        if !snap.firewall.available {
+            return div()
+                .p_4()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(t!("ops.firewall.unavailable"))
+                .into_any_element();
+        }
+        let rows = snap.firewall.rules.iter().map(|r| {
+            let allow = r.action.to_uppercase().contains("ALLOW")
+                || r.action.to_uppercase().contains("ACCEPT");
+            v_flex()
+                .gap_0p5()
+                .p_2()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().text_xs().font_semibold().flex_1().child(r.target.clone()))
+                        .child(ui::pill(
+                            r.action.clone(),
+                            if allow { theme.success } else { theme.danger },
+                        )),
+                )
+                .when(!r.source.is_empty(), |this| {
+                    this.child(div().text_xs().text_color(theme.muted_foreground).child(r.source.clone()))
+                })
+        });
+        v_flex()
+            .id("ops-fw-list")
+            .size_full()
+            .overflow_y_scrollbar()
+            .p_2()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .child(snap.firewall.backend.clone().unwrap_or_else(|| "firewall".into())),
+                    )
+                    .child(ui::pill(
+                        if snap.firewall.status_text.is_empty() {
+                            if snap.firewall.active { "active".into() } else { "inactive".into() }
+                        } else {
+                            snap.firewall.status_text.clone()
+                        },
+                        if snap.firewall.active { theme.success } else { theme.warning },
+                    )),
+            )
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn render_cron(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme_radius = cx.theme().radius;
+        let theme_border = cx.theme().border;
+        let theme_bg = cx.theme().background;
+        let theme_primary = cx.theme().primary;
+        let theme_muted = cx.theme().muted_foreground;
+        let mono = ui::mono_family(cx);
+        let Some(snap) = &self.snapshot else {
+            return div()
+                .p_4()
+                .text_xs()
+                .text_color(theme_muted)
+                .child(t!("ops.loading"))
+                .into_any_element();
+        };
+        if snap.cron.jobs.is_empty() {
+            return div()
+                .p_4()
+                .text_xs()
+                .text_color(theme_muted)
+                .child(t!("ops.cron.empty"))
+                .into_any_element();
+        }
+        let q = self.search.read(cx).value().trim().to_lowercase();
+        let rows: Vec<_> = snap
+            .cron
+            .jobs
+            .iter()
+            .filter(|j| {
+                q.is_empty()
+                    || j.command.to_lowercase().contains(&q)
+                    || j.schedule.to_lowercase().contains(&q)
+                    || j.human.to_lowercase().contains(&q)
+                    || j.source.to_lowercase().contains(&q)
+            })
+            .map(|j| {
+                v_flex()
+                    .gap_1()
+                    .p_2()
+                    .rounded(theme_radius)
+                    .border_1()
+                    .border_color(theme_border)
+                    .bg(theme_bg)
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .items_center()
+                            .child(ui::pill(j.human.clone(), theme_primary))
+                            .child(ui::pill(j.source.clone(), theme_muted))
+                            .child(div().text_xs().text_color(theme_muted).child(j.schedule.clone())),
+                    )
+                    .child(
+                        div()
+                            .font_family(mono.clone())
+                            .text_xs()
+                            .child(j.command.clone()),
+                    )
+            })
+            .collect();
+        v_flex()
+            .size_full()
+            .p_2()
+            .gap_2()
+            .child(Input::new(&self.search).small())
+            .child(
+                v_flex()
+                    .id("ops-cron-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .gap_1p5()
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+
     fn render_docker(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let Some(snap) = &self.snapshot else {

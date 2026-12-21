@@ -3613,5 +3613,19 @@
   "workspaces.save_title": "Guardar como espacio de trabajo",
   "workspaces.saved": "Espacio de trabajo «%{name}» guardado",
   "workspaces.tab_count_one": "%{count} pestaña",
-  "workspaces.tab_count_other": "%{count} pestañas"
+  "workspaces.tab_count_other": "%{count} pestañas",
+  "ops.tab.ports": "Puertos",
+  "ops.tab.firewall": "Firewall",
+  "ops.tab.cron": "Cron",
+  "ops.ports.unavailable": "No se pudieron leer los puertos (falta ss/netstat/lsof).",
+  "ops.ports.local_only": "Solo local",
+  "ops.ports.local_badge": "local",
+  "ops.ports.exposed_badge": "público",
+  "ops.ports.tunnel": "Túnel",
+  "ops.ports.copy_tunnel": "Copiar túnel SSH",
+  "ops.ports.tunnel_started": "Túnel SSH local activo y copiado",
+  "ops.ports.tunnel_copied": "Copiado al portapapeles",
+  "ops.ports.tunnel_stopped": "Túnel detenido",
+  "ops.firewall.unavailable": "No se detectó firewall compatible (ufw / firewalld) o requiere sudo.",
+  "ops.cron.empty": "No hay tareas cron ni timers de systemd."
 }
