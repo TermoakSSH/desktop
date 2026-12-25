@@ -1096,6 +1096,21 @@ impl HostsView {
         super::access_policy::open(self.model.clone(), target, window, cx);
     }
 
+    /// "Host certificate…": the one it has, and signing its key.
+    fn host_certificate(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        let found = {
+            let m = self.model.read(cx);
+            let host = m
+                .host_record(id)
+                .map(|h| (h.data.label.clone(), h.data.address.clone()));
+            m.locate_loaded(id).map(|(_, scope, _)| scope).zip(host)
+        };
+        let Some((Scope::Account(account), (label, address))) = found else {
+            return;
+        };
+        super::host_ca::open(self.model.clone(), account, id, label, address, window, cx);
+    }
+
     fn duplicate_host(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
         let task = self.model.update(cx, |m, cx| m.duplicate_host(id, cx));
         cx.spawn_in(window, async move |this, cx| {
@@ -1470,7 +1485,7 @@ impl HostsView {
             )
         });
         // Teams security: request access, the access policy (Admins).
-        let (access_rules, policy_admin) = {
+        let (access_rules, policy_admin, host_cert) = {
             let m = this.read(cx).model.read(cx);
             let entry = m.vault_entry_of(&rec);
             let admin = entry.is_some_and(|e| {
@@ -1478,7 +1493,13 @@ impl HostsView {
                     && e.vault.kind != termoak_core::model::VaultKind::Personal
                     && m.teams_security(e.account)
             });
-            (m.gates_of(&rec).access_rules, admin)
+            // The authority that vouches for hosts (0.8).
+            let cert = rec.data.protocol.is_ssh()
+                && entry.is_some_and(|e| {
+                    e.role() == termoak_core::model::VaultRole::Manager
+                        && m.teams_feature(e.account, "host_ca")
+                });
+            (m.gates_of(&rec).access_rules, admin, cert)
         };
         let menu = menu
             .when(access_rules, |menu| {
@@ -1488,6 +1509,17 @@ impl HostsView {
                         .on_click(act(|v, ids, window, cx| {
                             if let Some(id) = ids.first() {
                                 v.request_access(*id, window, cx);
+                            }
+                        })),
+                )
+            })
+            .when(host_cert, |menu| {
+                menu.item(
+                    PopupMenuItem::new(t!("host_ca.menu"))
+                        .icon(ui::icon(IconName::Server))
+                        .on_click(act(|v, ids, window, cx| {
+                            if let Some(id) = ids.first() {
+                                v.host_certificate(*id, window, cx);
                             }
                         })),
                 )

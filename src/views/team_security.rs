@@ -23,6 +23,7 @@ use termoak_core::access::{AiApproval, TeamPolicy};
 
 use super::ca_panel::{CaPanel, CaScope};
 use super::cert_fields::{CertFields, CertFieldsKind, CertValues};
+use super::host_ca::HostCaPanel;
 use crate::runtime;
 use crate::state::{AppModel, api_error};
 use crate::ui::{self, Choice, ChoiceState, IconName};
@@ -141,6 +142,7 @@ pub struct TeamSecurity {
     team: Id,
     manage: bool,
     ca: Entity<CaPanel>,
+    host_ca: Option<Entity<HostCaPanel>>,
     policy: Option<TeamPolicy>,
     form: Option<PolicyForm>,
     grace: Entity<InputState>,
@@ -161,10 +163,18 @@ impl TeamSecurity {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let scope = CaScope::Team(team, team_name);
         let ca = {
-            let model = model.clone();
-            cx.new(|cx| CaPanel::new(model, None, CaScope::Team(team, team_name), window, cx))
+            let (model, scope) = (model.clone(), scope.clone());
+            cx.new(|cx| CaPanel::new(model, None, scope, window, cx))
         };
+        let host_ca = {
+            let m = model.read(cx);
+            m.current_account
+                .is_some_and(|a| m.teams_feature(a, "host_ca"))
+        }
+        .then(|| model.clone())
+        .map(|model| cx.new(|cx| HostCaPanel::new(model, None, scope, window, cx)));
         let grace = cx.new(|cx| InputState::new(window, cx).placeholder("7"));
         let ai_approval = ui::choice_state(
             vec![
@@ -180,6 +190,7 @@ impl TeamSecurity {
             team,
             manage,
             ca,
+            host_ca,
             policy: None,
             form: None,
             grace,
@@ -650,6 +661,7 @@ impl Render for TeamSecurity {
         v_flex()
             .gap_4()
             .child(ui::card(cx).p_4().child(self.ca.clone()))
+            .children(self.host_ca.clone().map(|ca| ui::card(cx).p_4().child(ca)))
             .child(section(t!("team_security.policy_title"), policy, cx))
             .children(compliance.map(|c| section(t!("team_security.compliance.title"), c, cx)))
     }

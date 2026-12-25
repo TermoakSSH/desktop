@@ -8484,8 +8484,8 @@ dependencies = [
 
 [[package]]
 name = "termoak-ai"
-version = "0.8.0-next.7"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.7#94ce0ac0c8e0fdd714c78bd299bb69e14f1622a6"
+version = "0.8.0-next.9"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.9#ecb2d90b5b27d15934d611b22faf0593d77f12b6"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -8510,8 +8510,8 @@ dependencies = [
 
 [[package]]
 name = "termoak-client"
-version = "0.8.0-next.7"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.7#94ce0ac0c8e0fdd714c78bd299bb69e14f1622a6"
+version = "0.8.0-next.9"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.9#ecb2d90b5b27d15934d611b22faf0593d77f12b6"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -8541,8 +8541,8 @@ dependencies = [
 
 [[package]]
 name = "termoak-core"
-version = "0.8.0-next.7"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.7#94ce0ac0c8e0fdd714c78bd299bb69e14f1622a6"
+version = "0.8.0-next.9"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.9#ecb2d90b5b27d15934d611b22faf0593d77f12b6"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -8573,7 +8573,7 @@ dependencies = [
 
 [[package]]
 name = "termoak-desktop"
-version = "0.8.0-next.5"
+version = "0.8.0-next.6"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -8625,8 +8625,8 @@ dependencies = [
 
 [[package]]
 name = "termoak-ssh"
-version = "0.8.0-next.7"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.7#94ce0ac0c8e0fdd714c78bd299bb69e14f1622a6"
+version = "0.8.0-next.9"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.9#ecb2d90b5b27d15934d611b22faf0593d77f12b6"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -8649,8 +8649,8 @@ dependencies = [
 
 [[package]]
 name = "termoak-update"
-version = "0.8.0-next.7"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.7#94ce0ac0c8e0fdd714c78bd299bb69e14f1622a6"
+version = "0.8.0-next.9"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.9#ecb2d90b5b27d15934d611b22faf0593d77f12b6"
 dependencies = [
  "base64 0.22.1",
  "chrono",

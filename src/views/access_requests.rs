@@ -260,6 +260,18 @@ pub fn open_approve(
     let summary = request_summary(&r);
     let full = r.minutes;
     let id = r.id;
+    // Several people approve: yours may not be the last one.
+    let missing = (r.approvals_needed as usize).saturating_sub(r.approvals.len());
+    let note_text = match (r.approvals_needed, missing) {
+        (n, _) if n < 2 => None,
+        (_, m) if m > 1 => Some(tn!("access.approve.several", m - 1)),
+        _ => Some(t!("access.approve.last")),
+    };
+    let done = if missing > 1 {
+        t!("access.approved_part")
+    } else {
+        t!("access.approved")
+    };
     ui::open_form_dialog(
         window,
         cx,
@@ -270,6 +282,7 @@ pub fn open_approve(
             v_flex()
                 .gap_3()
                 .child(div().text_sm().child(summary.clone()))
+                .children(note_text.clone().map(|n| div().text_sm().child(n)))
                 .child(ui::field_with_hint(
                     t!("access.approve.window"),
                     Select::new(&minutes),
@@ -295,7 +308,7 @@ pub fn open_approve(
                 id,
                 "approve",
                 body,
-                t!("access.approved"),
+                done.clone(),
                 window,
                 cx,
             );
@@ -511,6 +524,10 @@ impl AccessView {
                         Some(a) => format!("{when} · {a}"),
                         None => when,
                     }))
+                    .children(
+                        access::approvals_text(r)
+                            .map(|a| div().text_xs().text_color(muted).child(a)),
+                    )
                     .when_some(
                         r.decision_reason.clone().filter(|s| !s.trim().is_empty()),
                         |this, d| {

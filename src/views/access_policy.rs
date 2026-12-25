@@ -21,7 +21,9 @@ use gpui_component::{ActiveTheme, StyledExt, WindowExt, h_flex, v_flex};
 use serde_json::{Value, json};
 use termoak_client::ApiClient;
 use termoak_core::Id;
-use termoak_core::access::{AccessMode, AccessPolicy, AccessPolicyRecord, AccessTargetKind};
+use termoak_core::access::{
+    AccessMode, AccessPolicy, AccessPolicyRecord, AccessTargetKind, MAX_APPROVALS_NEEDED,
+};
 use termoak_core::model::{VaultMember, VaultPrincipal, VaultRole};
 
 use super::cert_fields::{CertFields, CertFieldsKind, CertValues};
@@ -135,6 +137,7 @@ pub fn policy_from_form(
     self_approval: bool,
     managers: bool,
     record: bool,
+    needed: Option<&str>,
     cert: &CertValues,
 ) -> Result<AccessPolicy, String> {
     let num = |s: &str, err: &str| -> Result<u32, String> {
@@ -143,6 +146,20 @@ pub fn policy_from_form(
             .ok()
             .filter(|n| *n > 0)
             .ok_or_else(|| t!(err).to_string())
+    };
+    let approvals_needed = match needed {
+        Some(n) if mode.requires_approval() => {
+            let n = num(n, "access_policy.error.needed")?;
+            if n > MAX_APPROVALS_NEEDED {
+                return Err(t!("access_policy.error.needed").to_string());
+            }
+            if !approvers.is_empty() && approvers.len() < n as usize {
+                return Err(t!("access_policy.error.few_approvers").to_string());
+            }
+            Some(n)
+        }
+        // Left out: the server keeps the number it has.
+        _ => None,
     };
     let p = AccessPolicy {
         mode,
@@ -157,6 +174,7 @@ pub fn policy_from_form(
         source_address: cert.source_address.clone(),
         force_command: cert.force_command.clone(),
         record_sessions: record,
+        approvals_needed,
     };
     p.validate().map_err(|e| e.to_string())?;
     Ok(p)
@@ -174,6 +192,8 @@ pub struct AccessPolicyEditor {
     approvers: Vec<Id>,
     max: Entity<InputState>,
     ttl: Entity<InputState>,
+    /// People who must approve (servers from 0.8).
+    needed: Option<Entity<InputState>>,
     self_approval: bool,
     managers: bool,
     record: bool,
@@ -221,6 +241,16 @@ impl AccessPolicyEditor {
                 .placeholder("240")
                 .default_value("240")
         });
+        let needed = model
+            .read(cx)
+            .teams_feature(target.account, "multi_approval")
+            .then(|| {
+                cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder("1")
+                        .default_value("1")
+                })
+            });
         let mut this = Self {
             model,
             target,
@@ -233,6 +263,7 @@ impl AccessPolicyEditor {
             approvers: Vec::new(),
             max,
             ttl,
+            needed,
             self_approval: false,
             managers: false,
             record: false,
@@ -303,6 +334,9 @@ impl AccessPolicyEditor {
         self.ttl.update(cx, |i, cx| {
             i.set_value(p.request_ttl_minutes.to_string(), window, cx)
         });
+        if let Some(n) = &self.needed {
+            n.update(cx, |i, cx| i.set_value(p.needed().to_string(), window, cx));
+        }
         self.approvers = p.approvers.clone();
         self.self_approval = p.allow_self_approval;
         self.managers = p.require_for_managers;
@@ -370,6 +404,10 @@ impl AccessPolicyEditor {
             self.self_approval,
             self.managers,
             self.record,
+            self.needed
+                .as_ref()
+                .map(|n| n.read(cx).value().to_string())
+                .as_deref(),
             &cert,
         ) {
             Ok(p) => p,
@@ -562,6 +600,14 @@ impl AccessPolicyEditor {
                             cx,
                         ))),
                 )
+                .children(self.needed.as_ref().map(|n| {
+                    ui::field_with_hint(
+                        t!("access_policy.needed"),
+                        Input::new(n),
+                        t!("access_policy.needed_hint"),
+                        cx,
+                    )
+                }))
                 .child(switch(
                     "ap-self",
                     t!("access_policy.self_approval"),
@@ -712,6 +758,7 @@ mod tests {
             false,
             true,
             true,
+            None,
             &CertValues::default(),
         )
         .unwrap();
@@ -726,6 +773,7 @@ mod tests {
                 false,
                 false,
                 false,
+                None,
                 &CertValues::default()
             )
             .is_err()
@@ -740,6 +788,7 @@ mod tests {
                 false,
                 false,
                 false,
+                None,
                 &CertValues::default()
             )
             .is_err()
@@ -757,9 +806,40 @@ mod tests {
                 false,
                 false,
                 false,
+                None,
                 &bad
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn several_people_need_enough_approvers() {
+        let form = |mode, approvers: Vec<Id>, needed| {
+            policy_from_form(
+                mode,
+                approvers,
+                "60",
+                "60",
+                false,
+                false,
+                false,
+                needed,
+                &CertValues::default(),
+            )
+        };
+        let (a, b) = (termoak_core::new_id(), termoak_core::new_id());
+        let ok = form(AccessMode::Approval, vec![], Some("2")).unwrap();
+        assert_eq!(ok.approvals_needed, Some(2));
+        assert!(form(AccessMode::Approval, vec![a, b], Some("2")).is_ok());
+        assert!(form(AccessMode::Approval, vec![a], Some("2")).is_err());
+        assert!(form(AccessMode::Approval, vec![], Some("11")).is_err());
+        // Direct access, or a server that does not know: nothing is sent.
+        for p in [
+            form(AccessMode::Direct, vec![a], Some("2")),
+            form(AccessMode::Approval, vec![a], None),
+        ] {
+            assert_eq!(p.unwrap().approvals_needed, None);
+        }
     }
 }

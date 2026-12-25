@@ -26,8 +26,8 @@ use termoak_client::{
 };
 use termoak_core::Id;
 use termoak_core::model::{
-    Entity as CoreEntity, EntityKind, Group, Host, HostSecret, Identity, KnownHost, Network,
-    ForwardKind, PortForward, Record, SecretUpdate, Snippet, SshKey, SyncMode, Team, TeamRole, User,
+    Entity as CoreEntity, EntityKind, ForwardKind, Group, Host, HostSecret, Identity, KnownHost,
+    Network, PortForward, Record, SecretUpdate, Snippet, SshKey, SyncMode, Team, TeamRole, User,
 };
 use termoak_core::transfer::{Dependencies, TransferMode, TransferResult};
 use termoak_ssh::{Connection, ForwardHandle, ForwardSpec, ForwardStats};
@@ -467,6 +467,10 @@ pub fn api_error(e: ClientError) -> String {
             }
         }
         ClientError::NotLoggedIn => t!("error.not_logged_in").to_string(),
+        // Its certificate or key was revoked by the authority of its vault.
+        ClientError::Ssh(termoak_ssh::SshError::HostCertificateRevoked { .. }) => {
+            t!("error.host_certificate_revoked").to_string()
+        }
         // A security key that could not sign (no key, cancelled, PIN...).
         ClientError::Ssh(termoak_ssh::SshError::SecurityKey { code, message }) => {
             crate::security_keys::error_text(code, &message)

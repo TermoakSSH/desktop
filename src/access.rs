@@ -194,7 +194,7 @@ pub fn duration_label(minutes: u32) -> String {
 /// Error codes of teams security (TEAMS-SECURITY.md §7). Each has an
 /// `error.<code>` text in every language, always used (the server's English
 /// message is for developers).
-pub const ERROR_CODES: [&str; 22] = [
+pub const ERROR_CODES: [&str; 26] = [
     codes::CONNECT_ONLY,
     "secret_reveal_forbidden",
     codes::ACCESS_APPROVAL_REQUIRED,
@@ -217,6 +217,10 @@ pub const ERROR_CODES: [&str; 22] = [
     "networks_forbidden_by_policy",
     codes::RECORDING_REQUIRED,
     "invalid_reason",
+    codes::ACCESS_NOT_ENOUGH_APPROVERS,
+    codes::ACCESS_ALREADY_APPROVED,
+    codes::HOST_CERTIFICATE_REVOKED,
+    codes::HOST_KEY_UNREADABLE,
 ];
 
 /// Why the server closed a session (`session_closed.reason`, a terminal's
@@ -355,6 +359,29 @@ impl std::ops::Deref for Request {
     }
 }
 
+/// "1 of 2 approvals · Ana", when several people must approve.
+pub fn approvals_text(r: &AccessRequest) -> Option<String> {
+    if r.approvals_needed < 2 {
+        return None;
+    }
+    let count = t!(
+        "access.approvals",
+        given = r.approvals.len(),
+        needed = r.approvals_needed
+    );
+    let names: Vec<&str> = r
+        .approvals
+        .iter()
+        .map(|a| a.name.trim())
+        .filter(|n| !n.is_empty())
+        .collect();
+    Some(if names.is_empty() {
+        count.to_string()
+    } else {
+        format!("{count} · {}", names.join(", "))
+    })
+}
+
 /// Label of a request's state.
 pub fn status_label(r: &AccessRequest, now: i64) -> SharedString {
     match r.status {
@@ -401,6 +428,17 @@ pub fn event_notice(me: Option<Id>, v: &Value) -> Option<(ToastKind, String)> {
                 "access.notice.approved",
                 target = target,
                 time = r.ends_at.map(clock).unwrap_or_default()
+            )
+            .to_string(),
+        ),
+        // One more approval, others missing.
+        ("updated", true) => (
+            ToastKind::Info,
+            t!(
+                "access.notice.updated",
+                target = target,
+                given = r.approvals.len(),
+                needed = r.approvals_needed
             )
             .to_string(),
         ),

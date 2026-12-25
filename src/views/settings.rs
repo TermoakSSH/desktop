@@ -63,6 +63,7 @@ pub struct SettingsView {
     activity: Option<(Id, Entity<super::audit::AuditPanel>)>,
     /// Your personal SSH CA (servers with teams security), per account.
     personal_ca: Option<(Id, Entity<super::ca_panel::CaPanel>)>,
+    personal_host_ca: Option<Entity<super::host_ca::HostCaPanel>>,
     _subs: Vec<Subscription>,
 }
 
@@ -146,6 +147,7 @@ impl SettingsView {
             identities,
             activity: None,
             personal_ca: None,
+            personal_host_ca: None,
             _subs: subs,
         }
     }
@@ -190,7 +192,10 @@ impl SettingsView {
         };
         match (current, &self.personal_ca) {
             (None, None) => {}
-            (None, Some(_)) => self.personal_ca = None,
+            (None, Some(_)) => {
+                self.personal_ca = None;
+                self.personal_host_ca = None;
+            }
             (Some(a), Some((b, _))) if a == *b => {}
             (Some(a), _) => {
                 let model = self.model.clone();
@@ -204,6 +209,22 @@ impl SettingsView {
                     )
                 });
                 self.personal_ca = Some((a, view));
+                self.personal_host_ca = self
+                    .model
+                    .read(cx)
+                    .teams_feature(a, "host_ca")
+                    .then(|| self.model.clone())
+                    .map(|model| {
+                        cx.new(|cx| {
+                            super::host_ca::HostCaPanel::new(
+                                model,
+                                Some(a),
+                                super::ca_panel::CaScope::Personal,
+                                window,
+                                cx,
+                            )
+                        })
+                    });
                 cx.notify();
             }
         }
@@ -1092,6 +1113,13 @@ impl SettingsView {
         )
         .child(self.two_factor.clone())
         .children(self.personal_ca.as_ref().map(|(_, ca)| {
+            div()
+                .pt_3()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child(ca.clone())
+        }))
+        .children(self.personal_host_ca.as_ref().map(|ca| {
             div()
                 .pt_3()
                 .border_t_1()

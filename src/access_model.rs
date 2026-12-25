@@ -75,6 +75,13 @@ impl AppModel {
             .is_some_and(|a| a.info.features["teams_security"].is_object())
     }
 
+    /// The server of an account has this part of teams security
+    /// (`host_ca`, `multi_approval`: 0.8).
+    pub fn teams_feature(&self, account: Id, name: &str) -> bool {
+        self.account(account)
+            .is_some_and(|a| a.info.features["teams_security"][name] == true)
+    }
+
     /// What the vault's policy lets you do with an item (everything for
     /// This device items).
     pub fn gates_of<T>(&self, item: &Item<T>) -> Gates {

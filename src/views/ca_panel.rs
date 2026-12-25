@@ -139,7 +139,7 @@ pub fn sshd_lines(o: &CaOverview, opts: InstallOptions) -> Vec<String> {
 }
 
 /// `?confirm=` value, URL-encoded.
-fn encode(s: &str) -> String {
+pub(super) fn encode(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 

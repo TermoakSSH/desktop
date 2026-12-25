@@ -16,6 +16,7 @@ pub mod cert_fields;
 pub mod cloud;
 pub mod e2ee;
 pub mod forwards;
+pub mod host_ca;
 pub mod host_editor;
 pub mod host_picker;
 pub mod hosts;
