@@ -15,6 +15,7 @@ pub mod input;
 pub mod latency;
 pub mod model;
 mod monitor;
+mod mosh;
 pub mod mouse;
 mod osc7;
 pub mod paste;
@@ -48,7 +49,7 @@ use serde_json::{Value, json};
 use termoak_client::relay::{LocalTerm, RelayShare};
 use termoak_core::Id;
 use termoak_ssh::terminal::OutputHub;
-use termoak_ssh::{Connection, Terminal, TerminalSession};
+use termoak_ssh::{Connection, Terminal};
 
 use self::backend::{Backend, Cmd, LinkJoin, LocalParams, Out, ServerTarget};
 use self::complete::{LineTracker, Suggestions};
@@ -1422,9 +1423,22 @@ impl TerminalView {
             if updated.is_err() {
                 return;
             }
-            // Renders again when the next one is due (if still on screen).
-            cx.background_executor().timer(latency::INTERVAL).await;
-            let _ = this.update(cx, |_, cx| cx.notify());
+            // Renders again when the next one is due (if still on screen);
+            // every second while a Mosh terminal counts them without an answer.
+            loop {
+                let Ok(silent) = this.read_with(cx, |v, _| v.silence().is_some()) else {
+                    return;
+                };
+                let wait = if silent {
+                    std::time::Duration::from_secs(1)
+                } else {
+                    latency::INTERVAL
+                };
+                cx.background_executor().timer(wait).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() || !silent {
+                    return;
+                }
+            }
         }));
     }
 
@@ -1444,8 +1458,16 @@ impl TerminalView {
             ),
             TermKind::Shell | TermKind::Serial { .. } => return None,
         };
-        let rtt = self.latency.value();
         let theme = cx.theme();
+        // Mosh keeps the terminal open while the network is away.
+        if let Some(silence) = self.silence() {
+            return Some((
+                mosh::silence_text(silence),
+                theme.warning,
+                t!("terminal.mosh.silent_tooltip", host = self.label(cx)),
+            ));
+        }
+        let rtt = self.latency.value();
         let color = match latency::level(rtt) {
             latency::Level::Unknown | latency::Level::Good => theme.muted_foreground,
             latency::Level::Fair => theme.warning,
@@ -1540,9 +1562,22 @@ impl TerminalView {
     }
 
     /// Connection of an SSH terminal from this computer (to reuse it for
-    /// SFTP).
+    /// SFTP). The one a Mosh terminal was started with may end before it.
     pub fn ssh_connection(&self) -> Option<Arc<Connection>> {
-        self.local.as_ref().and_then(|t| t.connection().cloned())
+        let term = self.local.as_ref()?;
+        term.connection()
+            .filter(|c| !term.is_mosh() || !c.is_closed())
+            .cloned()
+    }
+
+    /// A Mosh terminal: it outlives changes of network and suspensions.
+    fn is_mosh(&self) -> bool {
+        self.local.as_ref().is_some_and(Terminal::is_mosh)
+    }
+
+    /// How long a Mosh terminal has been without an answer, if too long.
+    fn silence(&self) -> Option<std::time::Duration> {
+        self.local.as_ref().and_then(Terminal::silent_for)
     }
 
     /// Whether the session ended or failed (reconnect makes sense).
@@ -2889,7 +2924,7 @@ impl TerminalView {
             return;
         };
         let title = self.label(cx);
-        let source = relay_source(&term, &runtime::handle(cx));
+        let source = RelaySource::Host(term);
         runtime::run_in(
             cx,
             window,
@@ -2942,7 +2977,7 @@ impl TerminalView {
         let api = self.account_api(cx)?;
         let title = t!("terminal.copilot_session_title", host = self.label(cx)).to_string();
         let source = match &self.kind {
-            TermKind::Local { .. } => relay_source(self.local.as_ref()?, &runtime::handle(cx)),
+            TermKind::Local { .. } => RelaySource::Host(self.local.clone()?),
             _ => {
                 // Shell or serial: the output is copied here when painted
                 // (starting with what is already on screen) and what comes
@@ -3996,6 +4031,7 @@ impl TerminalView {
         // Sent away for good: coming back makes no sense.
         let can_reconnect = self.share.ended.is_none() || self.share.owner;
         let (kind_label, kind_color) = match self.kind {
+            TermKind::Local { .. } if self.is_mosh() => ("Mosh".into(), theme.primary),
             TermKind::Local { .. } => (t!("terminal.kind.local"), theme.primary),
             TermKind::Server { .. } => (t!("terminal.kind.server"), theme.info),
             TermKind::Shell => (t!("terminal.kind.shell"), theme.success),
@@ -4144,18 +4180,30 @@ impl TerminalView {
                 this.child(
                     Button::new("monitor-toggle")
                         .small()
-                        .map(|b| if self.monitor.open { b.primary() } else { b.ghost() })
+                        .map(|b| {
+                            if self.monitor.open {
+                                b.primary()
+                            } else {
+                                b.ghost()
+                            }
+                        })
                         .icon(ui::icon(IconName::Gauge))
                         .when(!compact, |b| b.label(t!("ops.monitor.short")))
                         .tooltip(t!("ops.monitor.toggle"))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.toggle_monitor(cx)
-                        })),
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_monitor(cx)),
+                        ),
                 )
                 .child(
                     Button::new("ops-toggle")
                         .small()
-                        .map(|b| if self.ops_panel.is_some() { b.primary() } else { b.ghost() })
+                        .map(|b| {
+                            if self.ops_panel.is_some() {
+                                b.primary()
+                            } else {
+                                b.ghost()
+                            }
+                        })
                         .icon(ui::icon(IconName::Layers))
                         .when(!compact, |b| b.label(t!("ops.short")))
                         .tooltip(t!("ops.toggle"))
@@ -4165,7 +4213,7 @@ impl TerminalView {
                 )
             })
             .when_some(local_host, |this, host_id| {
-                let conn = self.local.as_ref().and_then(|t| t.connection().cloned());
+                let conn = self.ssh_connection();
                 this.child(
                     Button::new("sftp")
                         .small()
@@ -4470,61 +4518,65 @@ impl Render for TerminalView {
                             .min_h_0()
                             .h_full()
                             .overflow_hidden()
-                    .key_context(CONTEXT)
-                    .track_focus(&self.focus)
-                    .cursor(if self.hover_link.is_some() {
-                        CursorStyle::PointingHand
-                    } else {
-                        CursorStyle::IBeam
-                    })
-                    .on_key_down(cx.listener(Self::on_key_down))
-                    .on_action(cx.listener(Self::on_send_text))
-                    .on_action(cx.listener(Self::on_copy))
-                    .on_action(cx.listener(Self::on_paste))
-                    .on_action(cx.listener(Self::on_select_all))
-                    .on_action(cx.listener(Self::on_page_up))
-                    .on_action(cx.listener(Self::on_page_down))
-                    .on_action(cx.listener(Self::on_bottom))
-                    .on_action(cx.listener(Self::on_paste_selection))
-                    .on_action(cx.listener(Self::on_find))
-                    .on_action(cx.listener(Self::on_find_next))
-                    .on_action(cx.listener(Self::on_find_previous))
-                    .on_action(cx.listener(Self::on_clear))
-                    .on_action(cx.listener(Self::on_ask_ai_selection))
-                    .on_action(cx.listener(Self::on_explain_selection))
-                    .on_action(cx.listener(Self::on_explain_selection_error))
-                    .on_action(cx.listener(Self::on_ai_command_from_line))
-                    .on_action(cx.listener(Self::on_ask_ai_command))
-                    .on_action(cx.listener(|this, _: &ToggleMonitor, _, cx| this.toggle_monitor(cx)))
-                    .on_action(cx.listener(|this, _: &ToggleOperations, window, cx| {
-                        this.toggle_ops(window, cx)
-                    }))
-                    // Motion and release are registered by the element for the whole window.
-                    .on_any_mouse_down(cx.listener(Self::mouse_down))
-                    .on_scroll_wheel(cx.listener(Self::scroll_wheel))
-                    // Files from the system file manager: uploaded (SSH) or
-                    // their paths typed (local shell).
-                    .drag_over::<gpui::ExternalPaths>(|s, _, _, cx| {
-                        s.border_2().border_color(cx.theme().drop_target)
-                    })
-                    .on_drop(
-                        cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
-                            this.drop_paths(paths.paths().to_vec(), window, cx)
-                        }),
-                    )
-                    .child(TerminalElement::new(
-                        entity,
-                        self.focus.clone(),
-                        font,
-                        font_size,
-                        palette,
-                    ))
-                    .children(suggestions)
-                    .children(proposal)
-                    .children(failed_chip)
-                    .children(overlay)
-                    .children(find)
-                    .children(context_menu),
+                            .key_context(CONTEXT)
+                            .track_focus(&self.focus)
+                            .cursor(if self.hover_link.is_some() {
+                                CursorStyle::PointingHand
+                            } else {
+                                CursorStyle::IBeam
+                            })
+                            .on_key_down(cx.listener(Self::on_key_down))
+                            .on_action(cx.listener(Self::on_send_text))
+                            .on_action(cx.listener(Self::on_copy))
+                            .on_action(cx.listener(Self::on_paste))
+                            .on_action(cx.listener(Self::on_select_all))
+                            .on_action(cx.listener(Self::on_page_up))
+                            .on_action(cx.listener(Self::on_page_down))
+                            .on_action(cx.listener(Self::on_bottom))
+                            .on_action(cx.listener(Self::on_paste_selection))
+                            .on_action(cx.listener(Self::on_find))
+                            .on_action(cx.listener(Self::on_find_next))
+                            .on_action(cx.listener(Self::on_find_previous))
+                            .on_action(cx.listener(Self::on_clear))
+                            .on_action(cx.listener(Self::on_ask_ai_selection))
+                            .on_action(cx.listener(Self::on_explain_selection))
+                            .on_action(cx.listener(Self::on_explain_selection_error))
+                            .on_action(cx.listener(Self::on_ai_command_from_line))
+                            .on_action(cx.listener(Self::on_ask_ai_command))
+                            .on_action(
+                                cx.listener(|this, _: &ToggleMonitor, _, cx| {
+                                    this.toggle_monitor(cx)
+                                }),
+                            )
+                            .on_action(cx.listener(|this, _: &ToggleOperations, window, cx| {
+                                this.toggle_ops(window, cx)
+                            }))
+                            // Motion and release are registered by the element for the whole window.
+                            .on_any_mouse_down(cx.listener(Self::mouse_down))
+                            .on_scroll_wheel(cx.listener(Self::scroll_wheel))
+                            // Files from the system file manager: uploaded (SSH) or
+                            // their paths typed (local shell).
+                            .drag_over::<gpui::ExternalPaths>(|s, _, _, cx| {
+                                s.border_2().border_color(cx.theme().drop_target)
+                            })
+                            .on_drop(cx.listener(
+                                |this, paths: &gpui::ExternalPaths, window, cx| {
+                                    this.drop_paths(paths.paths().to_vec(), window, cx)
+                                },
+                            ))
+                            .child(TerminalElement::new(
+                                entity,
+                                self.focus.clone(),
+                                font,
+                                font_size,
+                                palette,
+                            ))
+                            .children(suggestions)
+                            .children(proposal)
+                            .children(failed_chip)
+                            .children(overlay)
+                            .children(find)
+                            .children(context_menu),
                     )
                     .when_some(ops_panel, |this, panel| {
                         this.child(div().w(px(380.)).h_full().flex_shrink_0().child(panel))
@@ -4657,10 +4709,10 @@ fn local_os() -> String {
     }
 }
 
-/// What a terminal of this computer shares through the relay: the SSH
-/// session itself, or the output and input of any other terminal.
+/// What a terminal of this computer shares through the relay: the one of a
+/// host (SSH, Mosh or Telnet), or the output and input of any other.
 enum RelaySource {
-    Ssh(Arc<TerminalSession>),
+    Host(Terminal),
     Local(LocalTerm),
 }
 
@@ -4671,39 +4723,8 @@ impl RelaySource {
         title: &str,
     ) -> termoak_client::Result<RelayShare> {
         match self {
-            RelaySource::Ssh(term) => RelayShare::start(api, term, title).await,
+            RelaySource::Host(term) => RelayShare::start(api, term, title).await,
             RelaySource::Local(local) => RelayShare::start_local(api, local, title).await,
-        }
-    }
-}
-
-/// [`RelaySource`] of a host terminal: a Telnet one shares its output hub,
-/// with its input and end forwarded.
-fn relay_source(term: &Terminal, rt: &tokio::runtime::Handle) -> RelaySource {
-    match term {
-        Terminal::Ssh(t) => RelaySource::Ssh(t.clone()),
-        Terminal::Telnet(t) => {
-            let (input, mut input_rx) = tokio::sync::mpsc::unbounded_channel::<bytes::Bytes>();
-            let writer = t.clone();
-            rt.spawn(async move {
-                while let Some(data) = input_rx.recv().await {
-                    if writer.write(data).await.is_err() {
-                        break;
-                    }
-                }
-            });
-            let (closed_tx, closed) = tokio::sync::watch::channel(false);
-            let mut status = t.watch_status();
-            rt.spawn(async move {
-                let _ = status.wait_for(|s| s.is_closed()).await;
-                let _ = closed_tx.send(true);
-            });
-            RelaySource::Local(LocalTerm {
-                hub: t.hub().clone(),
-                input,
-                size: t.size(),
-                closed,
-            })
         }
     }
 }

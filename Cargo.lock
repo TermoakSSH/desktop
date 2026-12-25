@@ -1817,6 +1817,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
+name = "dbl"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0d7a944e61df464668c5f51f56cc667396a8821434273112948ea0b66e405d7"
+dependencies = [
+ "hybrid-array",
+]
+
+[[package]]
 name = "dbus"
 version = "0.9.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5657,6 +5666,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ocb3"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "912ff80ac25d578d4c9e260650b9e6d65cea9f5b4a49ce9e88a2c5536e2326b2"
+dependencies = [
+ "aead",
+ "cipher 0.5.2",
+ "ctutils",
+ "dbl",
+]
+
+[[package]]
 name = "oid-registry"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8484,8 +8505,8 @@ dependencies = [
 
 [[package]]
 name = "termoak-ai"
-version = "0.8.0-next.9"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.9#ecb2d90b5b27d15934d611b22faf0593d77f12b6"
+version = "0.8.0-next.10"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.10#b65781553a1683159668197151be85c2ca0ae8ec"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -8510,8 +8531,8 @@ dependencies = [
 
 [[package]]
 name = "termoak-client"
-version = "0.8.0-next.9"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.9#ecb2d90b5b27d15934d611b22faf0593d77f12b6"
+version = "0.8.0-next.10"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.10#b65781553a1683159668197151be85c2ca0ae8ec"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -8541,8 +8562,8 @@ dependencies = [
 
 [[package]]
 name = "termoak-core"
-version = "0.8.0-next.9"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.9#ecb2d90b5b27d15934d611b22faf0593d77f12b6"
+version = "0.8.0-next.10"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.10#b65781553a1683159668197151be85c2ca0ae8ec"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -8573,7 +8594,7 @@ dependencies = [
 
 [[package]]
 name = "termoak-desktop"
-version = "0.8.0-next.6"
+version = "0.8.0-next.7"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -8625,14 +8646,17 @@ dependencies = [
 
 [[package]]
 name = "termoak-ssh"
-version = "0.8.0-next.9"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.9#ecb2d90b5b27d15934d611b22faf0593d77f12b6"
+version = "0.8.0-next.10"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.10#b65781553a1683159668197151be85c2ca0ae8ec"
 dependencies = [
+ "aes 0.9.3",
  "async-trait",
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "flate2",
  "futures",
+ "ocb3",
  "parking_lot",
  "rand 0.10.3",
  "russh",
@@ -8644,13 +8668,15 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "unicode-width 0.2.2",
+ "vte",
  "zeroize",
 ]
 
 [[package]]
 name = "termoak-update"
-version = "0.8.0-next.9"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.9#ecb2d90b5b27d15934d611b22faf0593d77f12b6"
+version = "0.8.0-next.10"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.10#b65781553a1683159668197151be85c2ca0ae8ec"
 dependencies = [
  "base64 0.22.1",
  "chrono",

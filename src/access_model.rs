@@ -7,7 +7,7 @@ use gpui::Context;
 use serde_json::Value;
 use termoak_client::Scope;
 use termoak_core::Id;
-use termoak_core::model::{Group, Host, HostAuth};
+use termoak_core::model::{Group, Host, HostAuth, HostSettings};
 
 use crate::access::{self, AccessBook, Gates};
 use crate::accounts::VaultEntry;
@@ -115,6 +115,21 @@ impl AppModel {
         effective_auth(h.data.settings.auth.as_ref(), h.data.group_id, &groups)
     }
 
+    /// The settings a host or group in `place` inherits from `group`.
+    pub fn inherited_settings(
+        &self,
+        place: (Scope, Option<Id>),
+        group: Option<Id>,
+    ) -> HostSettings {
+        let groups: Vec<&Group> = self
+            .groups
+            .iter()
+            .filter(|g| (g.scope, self.vault_of(g)) == place)
+            .map(|g| &g.data)
+            .collect();
+        crate::host_status::group_settings(group, &groups)
+    }
+
     /// What a host or group in `place` inherits from `group` (the editors).
     pub fn inherited_auth(&self, place: (Scope, Option<Id>), group: Option<Id>) -> EffectiveAuth {
         let groups: Vec<&Group> = self
@@ -194,7 +209,6 @@ impl AppModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use termoak_core::model::HostSettings;
 
     fn group(id: Id, parent: Option<Id>, auth: Option<HostAuth>, name: &str) -> Group {
         Group {

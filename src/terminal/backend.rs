@@ -1,6 +1,7 @@
 //! Connection of a terminal with its source, in tokio:
-//! - **Local**: SSH from this computer (`Workspace::connect` + `open_terminal`),
-//!   or Telnet for the hosts whose protocol is Telnet (`open_telnet`).
+//! - **Local**: SSH from this computer (`Workspace::connect` + `open_terminal`,
+//!   which opens Mosh for the hosts that ask for it), or Telnet for the hosts
+//!   whose protocol is Telnet (`open_telnet`).
 //! - **Server**: a session that lives on the Termoak server and survives the
 //!   app being closed (`POST /api/v1/sessions` + WebSocket).
 //! - **Shell**: a shell of this computer in a PTY (see [`super::shell`]).
@@ -324,7 +325,12 @@ async fn run_local(
             .open_terminal(p.host_id, conn, size.0, size.1, false)
             .await
         {
-            Ok(t) => Terminal::Ssh(t),
+            Ok(opened) => {
+                if let Some(why) = opened.no_mosh {
+                    let _ = out.send(Out::Notice(super::mosh::no_mosh_text(&label, &why)));
+                }
+                opened.terminal
+            }
             Err(e) => {
                 let _ = out.send(Out::Failed(e.to_string()));
                 return;

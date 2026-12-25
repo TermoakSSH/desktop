@@ -840,6 +840,25 @@ impl HostsView {
             )
         });
         let auth2 = auth.clone();
+        // Mosh for the group's hosts (0.8).
+        let mosh = ui::choice_state(
+            super::host_editor::mosh_choices(false),
+            Some(&group.as_ref().and_then(|g| g.settings.mosh)),
+            window,
+            cx,
+        );
+        let mosh_ports = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("60001:60999")
+                .default_value(
+                    group
+                        .as_ref()
+                        .and_then(|g| g.settings.mosh_ports.clone())
+                        .unwrap_or_default(),
+                )
+        });
+        let (mosh2, mosh_ports2) = (mosh.clone(), mosh_ports.clone());
+        let model_mosh = self.model.clone();
         let model_auth = self.model.clone();
         let model_hint = self.model.clone();
         let (n2, u2, p2) = (name.clone(), user.clone(), port.clone());
@@ -913,6 +932,26 @@ impl HostsView {
                             cx,
                         ))
                     })
+                    .map(|this| {
+                        use super::host_editor::{mosh_effective, mosh_hint};
+                        let chosen = ui::chosen(&mosh, cx).flatten();
+                        let on = mosh_effective(model_mosh.read(cx), place, chosen, parent);
+                        let ports = on || !mosh_ports.read(cx).value().trim().is_empty();
+                        this.child(ui::field_with_hint(
+                            t!("mosh_field.label"),
+                            Select::new(&mosh),
+                            mosh_hint(chosen, on),
+                            cx,
+                        ))
+                        .when(ports, |this| {
+                            this.child(ui::field_with_hint(
+                                t!("mosh_field.ports"),
+                                Input::new(&mosh_ports),
+                                t!("mosh_field.ports_hint"),
+                                cx,
+                            ))
+                        })
+                    })
                     .into_any_element()
             },
             move |window, cx| {
@@ -933,6 +972,12 @@ impl HostsView {
                         }
                     }
                 };
+                let ports_text = mosh_ports2.read(cx).value().trim().to_string();
+                let mosh_ports = termoak_ssh::mosh::parse_ports(&ports_text);
+                if mosh_ports.is_none() && !ports_text.is_empty() {
+                    ui::error(window, cx, t!("mosh_field.error.ports"));
+                    return false;
+                }
                 let username =
                     Some(u2.read(cx).value().trim().to_string()).filter(|u| !u.is_empty());
                 let mut g = group.clone().unwrap_or(Group {
@@ -951,6 +996,8 @@ impl HostsView {
                 if let Some(a) = auth2.as_ref().and_then(|s| ui::chosen(s, cx)) {
                     g.settings.auth = a;
                 }
+                g.settings.mosh = ui::chosen(&mosh2, cx).flatten();
+                g.settings.mosh_ports = mosh_ports;
                 let task = model.update(cx, |m, cx| m.save(g, SecretUpdate::Keep, None, cx));
                 window
                     .spawn(cx, async move |cx| {

@@ -65,6 +65,7 @@ pub(crate) enum Field {
     Port,
     Keepalive,
     Env,
+    MoshPorts,
     ProxyAddress,
     ProxyPort,
 }
@@ -74,7 +75,11 @@ impl Field {
     fn advanced(self) -> bool {
         matches!(
             self,
-            Field::Keepalive | Field::Env | Field::ProxyAddress | Field::ProxyPort
+            Field::Keepalive
+                | Field::Env
+                | Field::MoshPorts
+                | Field::ProxyAddress
+                | Field::ProxyPort
         )
     }
 }
@@ -88,6 +93,7 @@ pub(crate) enum FieldError {
     Keepalive,
     /// Line that is not `KEY=value`.
     Env(String),
+    MoshPorts,
     ProxyAddress,
     ProxyPort,
 }
@@ -99,6 +105,7 @@ impl FieldError {
             FieldError::Port => Field::Port,
             FieldError::Keepalive => Field::Keepalive,
             FieldError::Env(_) => Field::Env,
+            FieldError::MoshPorts => Field::MoshPorts,
             FieldError::ProxyAddress => Field::ProxyAddress,
             FieldError::ProxyPort => Field::ProxyPort,
         }
@@ -111,6 +118,7 @@ impl FieldError {
             FieldError::Port => t!("host_editor.error.port"),
             FieldError::Keepalive => t!("host_editor.error.keepalive"),
             FieldError::Env(line) => t!("host_editor.error.env", line = line),
+            FieldError::MoshPorts => t!("mosh_field.error.ports"),
             FieldError::ProxyAddress => t!("host_editor.error.proxy_address"),
             FieldError::ProxyPort => t!("host_editor.error.proxy_port"),
         }
@@ -126,6 +134,7 @@ pub(crate) struct FormText<'a> {
     pub keepalive: &'a str,
     pub env: &'a str,
     pub tags: &'a str,
+    pub mosh_ports: &'a str,
     /// Proxy address and port, if a proxy type is chosen.
     pub proxy: Option<(&'a str, &'a str)>,
 }
@@ -139,6 +148,7 @@ pub(crate) struct FormValues {
     pub keepalive: Option<u32>,
     pub env: BTreeMap<String, String>,
     pub tags: Vec<String>,
+    pub mosh_ports: Option<String>,
     pub proxy: Option<(String, u16)>,
 }
 
@@ -254,6 +264,16 @@ pub(crate) fn parse_form(f: &FormText) -> Result<FormValues, Vec<FieldError>> {
         errors.push(FieldError::Env(line));
         BTreeMap::new()
     });
+    let mosh_ports = match f.mosh_ports.trim() {
+        "" => None,
+        p => {
+            let parsed = termoak_ssh::mosh::parse_ports(p);
+            if parsed.is_none() {
+                errors.push(FieldError::MoshPorts);
+            }
+            parsed
+        }
+    };
     let proxy = match f.proxy {
         None => None,
         Some((host, port)) => {
@@ -278,6 +298,7 @@ pub(crate) fn parse_form(f: &FormText) -> Result<FormValues, Vec<FieldError>> {
         keepalive,
         env,
         tags: parse_tags(f.tags),
+        mosh_ports,
         proxy,
     })
 }
@@ -288,6 +309,8 @@ pub(crate) fn has_advanced(s: &HostSettings) -> bool {
         || s.network_id.is_some()
         || s.proxy.is_some()
         || s.agent_forwarding == Some(true)
+        || s.mosh.is_some()
+        || s.mosh_ports.is_some()
         || s.keepalive_secs.is_some()
         || s.startup_snippet_id.is_some()
         || !s.env.is_empty()
@@ -499,6 +522,43 @@ pub fn auth_hint(
     }
 }
 
+/// Choices of the "Mosh" field of a host or group.
+pub fn mosh_choices(for_host: bool) -> Vec<Choice<Option<bool>>> {
+    vec![
+        Choice::new(
+            if for_host {
+                t!("mosh_field.inherit")
+            } else {
+                t!("mosh_field.inherit_parent")
+            },
+            None,
+        ),
+        Choice::new(t!("mosh_field.on"), Some(true)),
+        Choice::new(t!("mosh_field.off"), Some(false)),
+    ]
+}
+
+/// The effective choice of the "Mosh" field: the one made, or its group's.
+pub fn mosh_effective(
+    m: &AppModel,
+    place: (Scope, Option<Id>),
+    chosen: Option<bool>,
+    group: Option<Id>,
+) -> bool {
+    chosen
+        .or_else(|| m.inherited_settings(place, group).mosh)
+        .unwrap_or(false)
+}
+
+/// Help under the "Mosh" field: what applies now.
+pub fn mosh_hint(chosen: Option<bool>, effective: bool) -> SharedString {
+    match (chosen, effective) {
+        (None, true) => t!("mosh_field.inherited_hint"),
+        (_, true) => t!("mosh_field.on_hint"),
+        (_, false) => t!("mosh_field.off_hint"),
+    }
+}
+
 /// A host can be a jump of hosts of its own vault or of This device.
 fn jump_offered(m: &AppModel, id: Id, (scope, vault): (Scope, Option<Id>)) -> bool {
     m.hosts.iter().any(|h| {
@@ -561,6 +621,9 @@ pub struct HostEditor {
     device_only: bool,
     favorite: bool,
     agent_forwarding: bool,
+    /// Terminals over Mosh (0.8), and its UDP ports.
+    mosh: ChoiceState<Option<bool>>,
+    mosh_ports: Entity<InputState>,
     record: bool,
     /// The "Advanced" section is open.
     advanced_open: bool,
@@ -836,6 +899,13 @@ impl HostEditor {
                 cx,
             )
         });
+        let mosh = ui::choice_state(mosh_choices(true), Some(&s.mosh), window, cx);
+        let mosh_ports = input(
+            window,
+            cx,
+            "60001:60999".into(),
+            s.mosh_ports.clone().unwrap_or_default(),
+        );
         let net_book = crate::networks::NetBook::global(cx);
         if original.is_none() {
             address.update(cx, |i, cx| i.focus(window, cx));
@@ -844,7 +914,7 @@ impl HostEditor {
         // Enter saves and Ctrl/Cmd+Enter saves and connects; editing a field
         // clears its error.
         let mut subs = Vec::new();
-        let single_line: [(&Entity<InputState>, Option<Field>); 12] = [
+        let single_line: [(&Entity<InputState>, Option<Field>); 13] = [
             (&address, Some(Field::Address)),
             (&label, None),
             (&port, Some(Field::Port)),
@@ -853,6 +923,7 @@ impl HostEditor {
             (&tags, None),
             (&keepalive, Some(Field::Keepalive)),
             (&term, None),
+            (&mosh_ports, Some(Field::MoshPorts)),
             (&proxy_host, Some(Field::ProxyAddress)),
             (&proxy_port, Some(Field::ProxyPort)),
             (&proxy_user, None),
@@ -902,6 +973,11 @@ impl HostEditor {
             ));
         }
         subs.push(cx.observe(&net_book, |_, _, cx| cx.notify()));
+        subs.push(cx.subscribe_in(
+            &mosh,
+            window,
+            |_, _, _: &SelectEvent<Vec<Choice<Option<bool>>>>, _, cx| cx.notify(),
+        ));
         if let Some(auth) = &auth {
             subs.push(cx.subscribe_in(
                 auth,
@@ -934,6 +1010,8 @@ impl HostEditor {
                 .is_some_and(|r| r.meta.sync_mode == SyncMode::DeviceOnly),
             favorite: h.as_ref().is_some_and(|h| h.favorite),
             agent_forwarding: s.agent_forwarding.unwrap_or(false),
+            mosh,
+            mosh_ports,
             record: s.record_sessions.unwrap_or(false),
             jumps: s.jump_host_ids.clone().unwrap_or_default(),
             kept,
@@ -1125,6 +1203,12 @@ impl HostEditor {
             text(&self.tags),
         );
         let (proxy_host, proxy_port) = (text(&self.proxy_host), text(&self.proxy_port));
+        let telnet = self.chosen_protocol(cx).is_telnet();
+        let mosh_ports = if telnet {
+            String::new()
+        } else {
+            text(&self.mosh_ports)
+        };
         let env_text = self.env.read(cx).value().to_string();
         let values = parse_form(&FormText {
             label: &label,
@@ -1133,6 +1217,7 @@ impl HostEditor {
             keepalive: &keepalive,
             env: &env_text,
             tags: &tags,
+            mosh_ports: &mosh_ports,
             proxy: proxy_kind.map(|_| (proxy_host.as_str(), proxy_port.as_str())),
         })?;
 
@@ -1176,6 +1261,10 @@ impl HostEditor {
         s.env = values.env;
         s.keepalive_secs = values.keepalive;
         s.agent_forwarding = (fields.ssh_only && self.agent_forwarding).then_some(true);
+        s.mosh = ui::chosen(&self.mosh, cx)
+            .flatten()
+            .filter(|_| fields.ssh_only);
+        s.mosh_ports = values.mosh_ports;
         s.record_sessions = self.record.then_some(true);
         s.term = optional(&text(&self.term));
         // A theme this version does not know (nothing selected) is kept.
@@ -1391,6 +1480,45 @@ impl HostEditor {
         } else {
             ui::field_with_hint(t!("auth_field.label"), Select::new(&state), hint, cx)
         })
+    }
+
+    /// "Mosh" and, when it applies or has a value, its UDP ports.
+    fn render_mosh(&self, cx: &App) -> gpui::Div {
+        let chosen = ui::chosen(&self.mosh, cx).flatten();
+        let group = ui::chosen(&self.group, cx).flatten();
+        let on = mosh_effective(self.model.read(cx), self.place, chosen, group);
+        // Jump hosts, proxies and private networks do not carry UDP.
+        let indirect = !self.jumps.is_empty()
+            || ui::chosen(&self.proxy_kind, cx).flatten().is_some()
+            || self
+                .network
+                .as_ref()
+                .is_some_and(|n| ui::chosen(n, cx).flatten().is_some());
+        let ports = on || !self.mosh_ports.read(cx).value().trim().is_empty();
+        v_flex()
+            .gap_3()
+            .child(
+                ui::field_with_hint(
+                    t!("mosh_field.label"),
+                    Select::new(&self.mosh),
+                    mosh_hint(chosen, on),
+                    cx,
+                )
+                .when(on && indirect, |this| {
+                    this.child(warning_text(t!("mosh_field.route"), cx))
+                }),
+            )
+            .when(ports, |this| {
+                this.child(
+                    self.checked_field(
+                        Field::MoshPorts,
+                        t!("mosh_field.ports"),
+                        div().w(px(180.)).child(Input::new(&self.mosh_ports)),
+                        cx,
+                    )
+                    .child(hint(t!("mosh_field.ports_hint"), cx)),
+                )
+            })
     }
 
     fn kept_warning(
@@ -1744,6 +1872,7 @@ impl HostEditor {
                         )
                         .child(hint(t!("host_editor.agent_forwarding_hint"), cx)),
                 )
+                .child(self.render_mosh(cx))
                 .child(
                     v_flex()
                         .gap_1()
@@ -2458,6 +2587,26 @@ mod tests {
     }
 
     #[test]
+    fn mosh_ports() {
+        let with = |mosh_ports| {
+            parse_form(&FormText {
+                mosh_ports,
+                ..form("h")
+            })
+        };
+        assert_eq!(with(" ").unwrap().mosh_ports, None);
+        assert_eq!(with("60001").unwrap().mosh_ports.unwrap(), "60001");
+        assert_eq!(
+            with("60000-60010").unwrap().mosh_ports.unwrap(),
+            "60000:60010"
+        );
+        for bad in ["0", "udp", "60010:60000", "1:2:3"] {
+            assert_eq!(with(bad).unwrap_err(), vec![FieldError::MoshPorts], "{bad}");
+        }
+        assert!(Field::MoshPorts.advanced());
+    }
+
+    #[test]
     fn environment() {
         let env = parse_env("A=1\n\n  B = two words \nC=").unwrap();
         assert_eq!(env.get("A").map(String::as_str), Some("1"));
@@ -2523,6 +2672,11 @@ mod tests {
         s.jump_host_ids = Some(Vec::new());
         assert!(!has_advanced(&s));
         s.keepalive_secs = Some(0);
+        assert!(has_advanced(&s));
+        let s = HostSettings {
+            mosh: Some(false),
+            ..HostSettings::default()
+        };
         assert!(has_advanced(&s));
     }
 

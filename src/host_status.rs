@@ -107,12 +107,18 @@ pub enum Shown {
     Skipped(Skip),
 }
 
-/// Effective settings of a host: those of its groups, from the outermost,
-/// with its own on top (like the core's resolver).
+/// Effective settings of a host: those of its groups with its own on top
+/// (like the core's resolver).
 pub fn effective_settings(host: &Host, groups: &[&Group]) -> HostSettings {
+    group_settings(host.group_id, groups).overlay(&host.settings)
+}
+
+/// What the hosts of a group inherit: the settings of its chain, from the
+/// outermost.
+pub fn group_settings(group: Option<Id>, groups: &[&Group]) -> HostSettings {
     let mut chain: Vec<&Group> = Vec::new();
     let mut seen = HashSet::new();
-    let mut next = host.group_id;
+    let mut next = group;
     while let Some(gid) = next {
         if !seen.insert(gid) || chain.len() >= MAX_DEPTH {
             break;
@@ -129,7 +135,7 @@ pub fn effective_settings(host: &Host, groups: &[&Group]) -> HostSettings {
     for g in chain.iter().rev() {
         settings = settings.overlay(&g.settings);
     }
-    settings.overlay(&host.settings)
+    settings
 }
 
 /// What to check for a host, or why not.
