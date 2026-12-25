@@ -204,6 +204,9 @@ pub fn spec(macos: bool) -> Vec<MenuSpec> {
             item("menu.reconnect", Reconnect, Ended),
             item("menu.open_sftp", OpenSftp, Host),
             item("menu.duplicate_session", DuplicateSession, Duplicable),
+            Separator,
+            item("menu.monitor", terminal::ToggleMonitor, Host),
+            item("menu.operations", terminal::ToggleOperations, Host),
         ],
     });
 
@@ -309,7 +312,8 @@ pub fn shortcuts() -> Vec<(&'static str, &'static str, &'static str)> {
         ("shortcuts.reconnect", "⌘⇧R", "Ctrl+Shift+R"),
         ("shortcuts.zoom", "⌘= · ⌘- · ⌘0", "Ctrl+= · Ctrl+- · Ctrl+0"),
         ("shortcuts.full_screen", "⌃⌘F", "F11"),
-        ("shortcuts.copilot", "⌘I", "Ctrl+Shift+I"),
+        ("shortcuts.copilot", "⌘⇧I", "Ctrl+Alt+I"),
+        ("shortcuts.ai_ask_command", "⌘I", "Ctrl+Shift+I"),
         ("shortcuts.ai_explain_selection", "⌘⇧E", "Ctrl+Shift+E"),
         ("shortcuts.ai_command", "# … ⌘↵", "# … Ctrl+Enter"),
         ("shortcuts.host_menu", "⇧F10", "Shift+F10 · Menu"),

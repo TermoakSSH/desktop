@@ -491,6 +491,8 @@ impl AiSettingsView {
                         Backend::Server => this.load_server(window, cx),
                         Backend::Local => this.load_local_keys(window, cx),
                     }
+                    this.model
+                        .update(cx, |_, cx| cx.emit(ModelEvent::AiProvidersChanged));
                 }
                 Err(e) => ui::error(window, cx, t!("ai_settings.keys.save_failed", error = e)),
             }
@@ -828,6 +830,8 @@ impl AiSettingsView {
                         Backend::Server => this.load_server(window, cx),
                         Backend::Local => this.load_local_keys(window, cx),
                     }
+                    this.model
+                        .update(cx, |_, cx| cx.emit(ModelEvent::AiProvidersChanged));
                 }
                 Err(e) => ui::error(window, cx, t!("ai_settings.keys.delete_failed", error = e)),
             }

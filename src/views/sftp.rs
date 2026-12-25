@@ -13,11 +13,12 @@
 //!   first that nobody changed it on the server (size and date).
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use gpui::{
-    AppContext, ClickEvent, Context, Entity, EntityId, ExternalDragPayload, ExternalPaths,
+    App, AppContext, ClickEvent, Context, Entity, EntityId, ExternalDragPayload, ExternalPaths,
     FileDragPaths, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
     prelude::FluentBuilder, px,
@@ -594,13 +595,13 @@ impl SftpView {
         }
     }
 
-    // ----- Syntax-highlighted preview & live tail -----
+    // ----- Preview -----
 
+    /// Shows a file with its syntax highlighted. One too big to download goes
+    /// straight to its last lines.
     fn preview_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        const PREVIEW_MAX: u64 = 512 * 1024;
         let Some(entry) = self.selected_remote(window, cx) else {
-            return;
-        };
-        let Some(sftp) = self.sftp() else {
             return;
         };
         if entry.is_dir {
@@ -612,18 +613,31 @@ impl SftpView {
             );
             return;
         }
-        const PREVIEW_MAX: u64 = 512 * 1024;
+        let host = self.model.read(cx).host_label(self.host_id);
+        let follow = self.ssh.clone().map(|conn| {
+            let (app, path) = (self.model.clone(), entry.path.clone());
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                follow_file(&app, conn.clone(), &host, &path, window, cx)
+            })
+        });
         if entry.size > PREVIEW_MAX {
-            ui::error(
-                window,
-                cx,
-                t!("sftp.edit_too_big", size = ui::format_bytes(PREVIEW_MAX)),
-            );
+            match follow {
+                Some(follow) => follow(window, cx),
+                None => ui::error(
+                    window,
+                    cx,
+                    t!(
+                        "sftp.preview_too_big",
+                        size = ui::format_bytes(PREVIEW_MAX)
+                    ),
+                ),
+            }
             return;
         }
-        let remote = entry.path.clone();
-        let name = entry.name.clone();
-        let ssh = self.ssh.clone();
+        let Some(sftp) = self.sftp() else {
+            return;
+        };
+        let (remote, name) = (entry.path.clone(), entry.name.clone());
         runtime::run_in(
             cx,
             window,
@@ -632,104 +646,16 @@ impl SftpView {
                 sftp.download(&remote, &mut buf, None)
                     .await
                     .map_err(|e| e.to_string())?;
-                Ok::<_, String>((remote, name, String::from_utf8_lossy(&buf).into_owned()))
+                let text = String::from_utf8_lossy(&buf);
+                let lang = super::syntax::Language::from_filename(&name);
+                let lines: Vec<_> = text
+                    .lines()
+                    .map(|l| super::syntax::highlight_line(l, lang))
+                    .collect();
+                Ok::<_, String>((name, lines))
             },
             move |_, res, window, cx| match res {
-                Ok((remote_path, file_name, content)) => {
-                    let lang = super::syntax::Language::from_filename(&file_name);
-                    let lines: Vec<Vec<(String, super::syntax::TokenKind)>> = content
-                        .lines()
-                        .take(1500)
-                        .map(|l| super::syntax::highlight_line(l, lang))
-                        .collect();
-                    let ssh_tail = ssh.clone();
-                    let tail_path = remote_path.clone();
-                    ui::open_info_dialog(window, cx, file_name.clone(), 780., move |_, cx| {
-                        let theme = cx.theme();
-                        let ssh_tail = ssh_tail.clone();
-                        let tail_path = tail_path.clone();
-                        v_flex()
-                            .gap_2()
-                            .when_some(ssh_tail, |this, conn| {
-                                this.child(
-                                    h_flex().justify_end().child(
-                                        Button::new("sftp-preview-tail")
-                                            .xsmall()
-                                            .primary()
-                                            .icon(ui::icon(IconName::ScrollText))
-                                            .label(t!("ops.tab.tail"))
-                                            .on_click(move |_: &ClickEvent, window, cx| {
-                                                let panel = cx.new(|cx| {
-                                                    super::ops::HostOpsPanel::new(
-                                                        super::ops::OpsSource::Direct(conn.clone()),
-                                                        Some(tail_path.clone()),
-                                                        |_, _, _| {},
-                                                        |window, cx| window.close_dialog(cx),
-                                                        window,
-                                                        cx,
-                                                    )
-                                                });
-                                                ui::open_info_dialog(
-                                                    window,
-                                                    cx,
-                                                    tail_path.clone(),
-                                                    780.,
-                                                    move |_, _| {
-                                                        div()
-                                                            .h(px(480.))
-                                                            .w_full()
-                                                            .child(panel.clone())
-                                                            .into_any_element()
-                                                    },
-                                                );
-                                            }),
-                                    ),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .id("sftp-syntax-preview")
-                                    .max_h(px(500.))
-                                    .overflow_scroll()
-                                    .p_3()
-                                    .rounded(theme.radius)
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .bg(theme.background)
-                                    .font_family(ui::mono_family(cx))
-                                    .text_xs()
-                                    .child(v_flex().min_w_full().children(
-                                        lines.iter().enumerate().map(|(i, spans)| {
-                                            h_flex()
-                                                .gap_2()
-                                                .whitespace_nowrap()
-                                                .child(
-                                                    div()
-                                                        .w(px(36.))
-                                                        .flex_shrink_0()
-                                                        .text_right()
-                                                        .text_color(theme.muted_foreground)
-                                                        .child(format!("{}", i + 1)),
-                                                )
-                                                .child(h_flex().children(spans.iter().map(
-                                                    |(txt, kind)| {
-                                                        div()
-                                                            .text_color(super::syntax::token_color(
-                                                                *kind, cx,
-                                                            ))
-                                                            .child(if txt.is_empty() {
-                                                                " ".to_string()
-                                                            } else {
-                                                                txt.clone()
-                                                            })
-                                                    },
-                                                )))
-                                        }),
-                                    )),
-                            )
-                            .into_any_element()
-                    });
-                }
+                Ok((name, lines)) => show_preview(name, lines, follow, window, cx),
                 Err(e) => ui::error(window, cx, t!("sftp.edit_open_failed", error = e)),
             },
         );
@@ -1716,6 +1642,109 @@ fn remote_parent(path: &str) -> String {
         Some(0) | None => "/".to_string(),
         Some(i) => trimmed[..i].to_string(),
     }
+}
+
+/// Opens a file of the host in the log view, following its last lines.
+fn follow_file(
+    app: &Entity<AppModel>,
+    conn: Arc<Connection>,
+    host: &str,
+    path: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let ctx = super::ops::OpsContext {
+        source: super::ops::OpsSource::Direct(conn),
+        host: host.to_string(),
+        file: Some(path.to_string()),
+        on_command: None,
+        on_close: Rc::new(|window, cx| window.close_dialog(cx)),
+    };
+    let app = app.clone();
+    let panel = cx.new(|cx| super::ops::HostOpsPanel::new(app, ctx, window, cx));
+    ui::open_info_dialog(window, cx, path.to_string(), 780., move |_, _| {
+        div()
+            .h(px(480.))
+            .w_full()
+            .child(panel.clone())
+            .into_any_element()
+    });
+}
+
+type HighlightedLine = Vec<(String, super::syntax::TokenKind)>;
+
+fn show_preview(
+    name: String,
+    lines: Vec<HighlightedLine>,
+    follow: Option<Rc<impl Fn(&mut Window, &mut App) + 'static>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let lines = Rc::new(lines);
+    let scroll = gpui::UniformListScrollHandle::new();
+    ui::open_info_dialog(window, cx, name, 780., move |_, cx| {
+        let theme = cx.theme();
+        let rows = lines.clone();
+        let list = gpui::uniform_list("sftp-preview-lines", rows.len(), move |range, _, cx| {
+            let faint = cx.theme().muted_foreground;
+            range
+                .map(|i: usize| {
+                    let spans = rows[i].iter().map(|(text, kind)| {
+                        div()
+                            .text_color(super::syntax::token_color(*kind, cx))
+                            .child(text.clone())
+                    });
+                    h_flex()
+                        .gap_2()
+                        .px_2()
+                        .whitespace_nowrap()
+                        .child(
+                            div()
+                                .w(px(44.))
+                                .flex_shrink_0()
+                                .text_right()
+                                .text_color(faint)
+                                .child(format!("{}", i + 1)),
+                        )
+                        .child(h_flex().children(spans))
+                })
+                .collect::<Vec<_>>()
+        })
+        .with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
+        .track_scroll(&scroll)
+        .size_full();
+        v_flex()
+            .gap_2()
+            .when_some(follow.clone(), |this, follow| {
+                this.child(
+                    h_flex().justify_end().child(
+                        Button::new("sftp-preview-follow")
+                            .xsmall()
+                            .icon(ui::icon(IconName::ScrollText))
+                            .label(t!("sftp.preview_follow"))
+                            .on_click(move |_: &ClickEvent, window, cx| {
+                                window.close_dialog(cx);
+                                follow(window, cx)
+                            }),
+                    ),
+                )
+            })
+            .child(
+                div()
+                    .relative()
+                    .h(px(460.))
+                    .py_1()
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.background)
+                    .font_family(ui::mono_family(cx))
+                    .text_xs()
+                    .child(list)
+                    .vertical_scrollbar(&scroll),
+            )
+            .into_any_element()
+    });
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@
 //! window ([`markdown`], [`shell`], [`status`]) are tested on their own.
 
 pub mod markdown;
+pub mod options;
 pub mod shell;
 pub mod status;
 mod widgets;

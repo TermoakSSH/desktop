@@ -32,6 +32,7 @@ use super::ai_ui::status::{
     HostSort, Phase, ToolKind, ToolState, format_cost, format_duration, host_phase, model_name,
     progress, sort_hosts,
 };
+use super::ai_ui::options::{self, Profile};
 use super::ai_ui::{self as w, CodeActions, ToolView};
 use crate::local_ai::copilot::{
     LocalAiGlobal, LocalConversation, list_local_providers, prepare_for,
@@ -52,6 +53,8 @@ pub struct TaskSummary {
     pub status: String,
     pub mode: String,
     pub provider: String,
+    /// Reasoning effort chosen for it (0.8).
+    pub effort: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     pub finished_at: Option<i64>,
@@ -90,6 +93,10 @@ impl TaskSummary {
                 .or_else(|| v["provider"].as_str())
                 .unwrap_or("")
                 .to_string(),
+            effort: v["effort"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
             created_at: v["created_at"].as_i64().unwrap_or(0),
             updated_at: v["updated_at"].as_i64().unwrap_or(0),
             finished_at: v["finished_at"].as_i64(),
@@ -489,15 +496,6 @@ pub(crate) fn format_provider_spec(key: Option<&str>, model: Option<&str>) -> Op
     }
 }
 
-pub(crate) fn effort_label(effort: Option<&str>) -> SharedString {
-    match effort {
-        Some("low") => t!("ai.effort.low"),
-        Some("medium") => t!("ai.effort.medium"),
-        Some("high") => t!("ai.effort.high"),
-        _ => t!("ai.effort"),
-    }
-}
-
 pub struct AiChat {
     model: Entity<AppModel>,
     /// Terminal of the copilot (without it, this is the AI section's conversation).
@@ -556,7 +554,13 @@ pub struct AiChat {
     selected_model: Option<String>,
     selected_effort: Option<String>,
     selected_profile: Option<String>,
+    /// The user chose another provider or model for the next answer (an
+    /// untouched one is not sent: the conversation goes on with its own).
     provider_dirty: bool,
+    effort_dirty: bool,
+    /// What the AI in use offers; none: a server before 0.8, without
+    /// profiles, effort or retries.
+    profiles: Vec<Profile>,
     _subs: Vec<Subscription>,
 }
 
@@ -619,6 +623,7 @@ impl AiChat {
                         this.set_task(None, window, cx);
                         this.refresh_providers(window, cx);
                     }
+                    ModelEvent::AiProvidersChanged => this.refresh_providers(window, cx),
                     _ => {}
                 },
             ),
@@ -627,7 +632,8 @@ impl AiChat {
                 if this.quick_loaded_local != Some(is_local) {
                     this.selected_provider = None;
                     this.selected_model = None;
-                    this.provider_dirty = false;
+                    this.selected_profile = None;
+                    this.picker_saved();
                     this.refresh_providers(window, cx);
                 }
             }),
@@ -675,6 +681,8 @@ impl AiChat {
             selected_effort: None,
             selected_profile: None,
             provider_dirty: false,
+            effort_dirty: false,
+            profiles: Vec::new(),
             _subs: subs,
         };
         chat.refresh_providers(window, cx);
@@ -712,6 +720,8 @@ impl AiChat {
                                 available: true,
                             })
                             .collect();
+                        this.profiles = options::local_profiles();
+                        this.sync_picker();
                         cx.notify();
                     }
                 },
@@ -736,10 +746,54 @@ impl AiChat {
                     this.quick_default_key = def_key;
                     this.quick_default_label = def_label;
                     this.quick_providers = items;
+                    this.profiles = options::server_profiles(&v);
+                    this.sync_picker();
                     cx.notify();
                 }
             },
         );
+    }
+
+    /// The AI in use has effort, profiles and retries.
+    fn ai_v2(&self) -> bool {
+        !self.profiles.is_empty()
+    }
+
+    /// Shows in the picker what the conversation uses, unless the user is
+    /// choosing something else.
+    fn sync_picker(&mut self) {
+        let Some(summary) = self.detail.as_ref().map(|d| &d.summary) else {
+            return;
+        };
+        if !self.effort_dirty {
+            self.selected_effort = summary.effort.clone();
+        }
+        if !self.provider_dirty && !summary.provider.is_empty() && summary.provider != "auto" {
+            let (p, m) = termoak_ai::config::split_spec(&summary.provider);
+            if self.quick_providers.iter().any(|qp| qp.key == p) {
+                self.selected_provider = Some(p);
+                self.selected_model = m.filter(|s| !s.is_empty());
+            }
+        }
+    }
+
+    /// Provider and effort for an existing conversation: only what the user
+    /// changed (`""` goes back to the default).
+    fn picker_changes(&self) -> (Option<String>, Option<String>) {
+        let spec = format_provider_spec(
+            self.selected_provider.as_deref(),
+            self.selected_model.as_deref(),
+        );
+        (
+            self.provider_dirty.then(|| spec.unwrap_or_default()),
+            self.effort_dirty
+                .then(|| self.selected_effort.clone().unwrap_or_default()),
+        )
+    }
+
+    fn picker_saved(&mut self) {
+        self.provider_dirty = false;
+        self.effort_dirty = false;
     }
 
     /// Takes the terminal's context again (host, directory, last command,
@@ -863,11 +917,12 @@ impl AiChat {
         self.live.clear();
         self.live_text.clear();
         self.live_reasoning.clear();
-        self.provider_dirty = false;
+        self.picker_saved();
         if id.is_some() {
             self.selected_provider = None;
             self.selected_model = None;
             self.selected_effort = None;
+            self.selected_profile = None;
         }
         if let Some(id) = id {
             self.load(id, window, cx);
@@ -883,21 +938,11 @@ impl AiChat {
             LiveItem::Tool { call_id, .. } => !detail.has_result(call_id),
             LiveItem::Notice(_) => false,
         });
-        if !self.provider_dirty
-            && self.selected_provider.is_none()
-            && !detail.summary.provider.is_empty()
-            && detail.summary.provider != "auto"
-        {
-            let (p, m) = termoak_ai::config::split_spec(&detail.summary.provider);
-            if self.quick_providers.iter().any(|qp| qp.key == p) {
-                self.selected_provider = Some(p);
-                self.selected_model = m.filter(|s| !s.is_empty());
-            }
-        }
         self.stamp(&detail);
         self.load_error = None;
         cx.emit(AiChatEvent::Summary(detail.summary.clone()));
         self.detail = Some(detail);
+        self.sync_picker();
         self.follow();
     }
 
@@ -1046,7 +1091,7 @@ impl AiChat {
             self.selected_model.as_deref(),
         );
         let chosen_effort = self.selected_effort.clone();
-        let dirty = self.provider_dirty;
+        let (new_spec, new_effort) = self.picker_changes();
         self.sending = true;
         cx.notify();
         match self.task {
@@ -1054,13 +1099,13 @@ impl AiChat {
                 cx,
                 window,
                 async move {
-                    let res = if dirty {
+                    let res = if new_spec.is_some() || new_effort.is_some() {
                         backend
                             .message_with_options(
                                 id,
                                 &prompt,
-                                Some(spec.as_deref().unwrap_or("")),
-                                Some(chosen_effort.as_deref().unwrap_or("")),
+                                new_spec.as_deref(),
+                                new_effort.as_deref(),
                             )
                             .await
                     } else {
@@ -1073,7 +1118,7 @@ impl AiChat {
                     match ai_result(res) {
                         Ok(_) => {
                             this.blocked = None;
-                            this.provider_dirty = false;
+                            this.picker_saved();
                             this.chips.clear();
                             this.input.update(cx, |i, cx| i.set_value("", window, cx));
                             this.load(id, window, cx);
@@ -1124,7 +1169,7 @@ impl AiChat {
                         match ai_result(res) {
                             Ok(v) => {
                                 this.blocked = None;
-                                this.provider_dirty = false;
+                                this.picker_saved();
                                 this.chips.clear();
                                 this.input.update(cx, |i, cx| i.set_value("", window, cx));
                                 if let Some(t) = TaskSummary::from(&v) {
@@ -1171,7 +1216,8 @@ impl AiChat {
         self.set_task(None, window, cx);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TaskEvent>();
         let mode = PermissionMode::parse(self.mode).unwrap_or_default();
-        let conv = LocalConversation::new(services, mode, tx);
+        let profile = self.selected_profile.take();
+        let conv = LocalConversation::new(services, mode, profile, tx);
         let id = conv.id;
         self._local_events = Some(cx.spawn_in(window, async move |this, cx| {
             while let Some(ev) = rx.recv().await {
@@ -1233,7 +1279,7 @@ impl AiChat {
             async move {
                 let res = match prepare_for(&store, &settings, spec.as_deref()).await {
                     Ok(run) => conv
-                        .send_with_effort(text, run, terminal, chosen_effort)
+                        .send(text, run, terminal, chosen_effort)
                         .map_err(|e| (false, e)),
                     Err(e) => Err((e.fix_in_settings(), e.to_string())),
                 };
@@ -1244,6 +1290,7 @@ impl AiChat {
                 match res.map_err(|e| (false, e)).and_then(|r| r) {
                     Ok(()) => {
                         this.blocked = None;
+                        this.picker_saved();
                         this.chips.clear();
                         this.input.update(cx, |i, cx| i.set_value("", window, cx));
                         this.load(id, window, cx);
@@ -1255,6 +1302,27 @@ impl AiChat {
                 cx.notify();
             },
         );
+    }
+
+    fn choose_profile(
+        &mut self,
+        profile: Option<Profile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected_profile = profile.as_ref().map(|p| p.id.clone());
+        let Some(p) = profile else {
+            return;
+        };
+        self.mode = p.mode;
+        self.input.update(cx, |input, cx| {
+            // What the user wrote stays; another profile's text does not.
+            let text = input.value();
+            if text.trim().is_empty() || self.profiles.iter().any(|x| x.prompt == text) {
+                input.set_value(p.prompt.clone(), window, cx);
+            }
+            input.focus(window, cx);
+        });
     }
 
     /// Rewinds the last assistant turn and retries it using the currently
@@ -1282,7 +1350,7 @@ impl AiChat {
                 async move {
                     let res = match prepare_for(&store, &settings, spec.as_deref()).await {
                         Ok(run) => conv
-                            .retry_with_effort(run, chosen_effort)
+                            .retry(run, chosen_effort)
                             .map_err(|e| (false, e)),
                         Err(e) => Err((e.fix_in_settings(), e.to_string())),
                     };
@@ -1293,7 +1361,7 @@ impl AiChat {
                     match res.map_err(|e| (false, e)).and_then(|r| r) {
                         Ok(()) => {
                             this.blocked = None;
-                            this.provider_dirty = false;
+                            this.picker_saved();
                             this.load(id, window, cx);
                             this.scroll.scroll_to_bottom();
                         }
@@ -1310,6 +1378,7 @@ impl AiChat {
         let (Some(backend), Some(id)) = (self.backend(cx), self.task) else {
             return;
         };
+        let (new_spec, new_effort) = self.picker_changes();
         self.sending = true;
         cx.notify();
         runtime::run_in(
@@ -1320,8 +1389,8 @@ impl AiChat {
                     backend
                         .retry(
                             id,
-                            Some(spec.as_deref().unwrap_or("")),
-                            Some(chosen_effort.as_deref().unwrap_or("")),
+                            new_spec.as_deref(),
+                            new_effort.as_deref(),
                         )
                         .await,
                 )
@@ -1331,7 +1400,7 @@ impl AiChat {
                 match ai_result(res) {
                     Ok(_) => {
                         this.blocked = None;
-                        this.provider_dirty = false;
+                        this.picker_saved();
                         this.load(id, window, cx);
                         this.scroll.scroll_to_bottom();
                     }
@@ -2999,65 +3068,15 @@ impl AiChat {
                             )),
                     ),
             )
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_medium()
-                            .text_color(theme.muted_foreground)
-                            .child(t!("ai.profiles")),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .flex_wrap()
-                            .children(termoak_ai::builtin_profiles().into_iter().enumerate().map(
-                                |(i, p)| {
-                                    let active =
-                                        self.selected_profile.as_deref() == Some(p.id.as_str());
-                                    let id = p.id.clone();
-                                    let starter = p.starter_prompt.clone();
-                                    let def_mode: &'static str = match p.default_mode.as_str() {
-                                        "read_only" => "read_only",
-                                        "confirm" => "confirm",
-                                        "auto" => "auto",
-                                        _ => "ask",
-                                    };
-                                    Button::new(("copilot-profile", i))
-                                        .xsmall()
-                                        .map(|b| if active { b.primary() } else { b.ghost() })
-                                        .label(p.label)
-                                        .tooltip(p.description)
-                                        .on_click(cx.listener(
-                                            move |this, _: &ClickEvent, window, cx| {
-                                                if this.selected_profile.as_deref()
-                                                    == Some(id.as_str())
-                                                {
-                                                    this.selected_profile = None;
-                                                } else {
-                                                    this.selected_profile = Some(id.clone());
-                                                    this.mode = def_mode;
-                                                    if this.input.read(cx).value().trim().is_empty()
-                                                    {
-                                                        this.input.update(cx, |inp, cx| {
-                                                            inp.set_value(
-                                                                starter.clone(),
-                                                                window,
-                                                                cx,
-                                                            );
-                                                            inp.focus(window, cx);
-                                                        });
-                                                    }
-                                                }
-                                                cx.notify();
-                                            },
-                                        ))
-                                },
-                            )),
-                    ),
-            )
+            .when(self.ai_v2(), |this| {
+                this.child(options::profile_buttons(
+                    "copilot-profile",
+                    &self.profiles,
+                    self.selected_profile.as_deref(),
+                    Self::choose_profile,
+                    cx,
+                ))
+            })
             .child(
                 v_flex()
                     .gap_2()
@@ -3577,43 +3596,22 @@ impl AiChat {
                 })
         });
 
-        let sel_effort = self.selected_effort.clone();
-        let me_e = cx.entity().downgrade();
-        let effort_btn = Button::new("ai-chat-effort")
-            .xsmall()
-            .ghost()
-            .icon(ui::icon(IconName::Gauge))
-            .label(effort_label(self.selected_effort.as_deref()))
-            .selected(self.selected_effort.is_some())
-            .tooltip(t!("ai.effort"))
-            .dropdown_menu(move |mut menu, _, _| {
-                let choices: [(Option<&'static str>, SharedString); 4] = [
-                    (None, t!("ai.effort.default")),
-                    (Some("low"), t!("ai.effort.low")),
-                    (Some("medium"), t!("ai.effort.medium")),
-                    (Some("high"), t!("ai.effort.high")),
-                ];
-                for (val, label) in choices {
-                    let me = me_e.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(label)
-                            .checked(sel_effort.as_deref() == val)
-                            .on_click(move |_, _, cx| {
-                                if let Some(me) = me.upgrade() {
-                                    me.update(cx, |c, cx| {
-                                        c.selected_effort = val.map(str::to_string);
-                                        c.provider_dirty = true;
-                                        cx.notify();
-                                    });
-                                }
-                            }),
-                    );
-                }
-                menu
-            });
+        let effort_btn = self.ai_v2().then(|| {
+            options::effort_button(
+                "ai-chat-effort",
+                self.selected_effort.as_deref(),
+                |c: &mut Self, effort| {
+                    c.selected_effort = effort;
+                    c.effort_dirty = true;
+                },
+                cx,
+            )
+        });
 
-        let can_retry =
-            self.task.is_some() && !self.sending && !self.summary().is_some_and(TaskSummary::running);
+        let can_retry = self.ai_v2()
+            && self.task.is_some()
+            && !self.summary().is_some_and(|s| s.fan_out)
+            && !self.sending && !self.summary().is_some_and(TaskSummary::running);
         let retry_btn = can_retry.then(|| {
             Button::new("ai-chat-retry")
                 .xsmall()
@@ -3633,7 +3631,7 @@ impl AiChat {
                 .flex_wrap()
                 .child(provider_btn)
                 .children(model_btn)
-                .child(effort_btn)
+                .children(effort_btn)
                 .children(retry_btn)
                 .into_any_element(),
         )

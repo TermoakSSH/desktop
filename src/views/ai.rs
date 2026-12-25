@@ -29,13 +29,14 @@ use termoak_core::model::{Snippet, SyncMode};
 
 use super::OpenRequest;
 use super::ai_chat::{
-    AiChat, AiChatEvent, MODES, QuickProvider, TaskSummary, ai_backend, ai_result, effort_label,
+    AiChat, AiChatEvent, MODES, QuickProvider, TaskSummary, ai_backend, ai_result,
     fix_banner, format_provider_spec, local_model_label, mode_hint, mode_icon, mode_label,
     parse_server_providers,
 };
 use super::ai_ui::status::{
     TaskFilter, format_cost, format_duration, matches_search, model_name, progress, relative_time,
 };
+use super::ai_ui::options::{self, Profile};
 use super::ai_ui::{self as w};
 use crate::local_ai::RunOn;
 use crate::local_ai::copilot::{LocalAiGlobal, list_local_providers};
@@ -76,6 +77,9 @@ pub struct AiView {
     selected_model: Option<String>,
     selected_effort: Option<String>,
     selected_profile: Option<String>,
+    /// What the AI in use offers; none: a server before 0.8, without
+    /// profiles or effort.
+    profiles: Vec<Profile>,
     prompt: Entity<TextareaState>,
     mode: &'static str,
     scope: Vec<Id>,
@@ -128,6 +132,7 @@ impl AiView {
                 |this, _, ev: &ModelEvent, window, cx| match ev {
                     ModelEvent::Server(v) if v["type"] == "ai" => this.on_event(v, window, cx),
                     ModelEvent::Server(v) if v["type"] == "hello" => this.refresh(window, cx),
+                    ModelEvent::AiProvidersChanged => this.refresh(window, cx),
                     ModelEvent::SessionChanged => {
                         this.providers.clear();
                         this.selected_provider = None;
@@ -182,6 +187,7 @@ impl AiView {
             selected_model: None,
             selected_effort: None,
             selected_profile: None,
+            profiles: Vec::new(),
             prompt,
             mode: "ask",
             scope: Vec::new(),
@@ -244,6 +250,7 @@ impl AiView {
                                         available: true,
                                     })
                                     .collect();
+                                this.profiles = options::local_profiles();
                                 cx.notify();
                             }
                         },
@@ -265,6 +272,7 @@ impl AiView {
                                 this.default_provider_key = def_key;
                                 this.default_provider_label = def_label;
                                 this.providers = items;
+                                this.profiles = options::server_profiles(&v);
                             }
                             Err(e) => this.error = Some(e),
                         }
@@ -410,6 +418,7 @@ impl AiView {
                 match ai_result(res) {
                     Ok(v) => {
                         this.blocked = None;
+                        this.selected_profile = None;
                         this.prompt.update(cx, |i, cx| i.set_value("", window, cx));
                         // A server before 0.5 ignores them: say so.
                         if plan_first && v["plan_first"].as_bool() != Some(true) {
@@ -1150,47 +1159,42 @@ impl AiView {
                 })
         });
 
-        let sel_effort = self.selected_effort.clone();
-        let me_e = cx.entity().downgrade();
-        let effort_btn = Button::new("ai-new-effort")
-            .xsmall()
-            .ghost()
-            .icon(ui::icon(IconName::Gauge))
-            .label(effort_label(self.selected_effort.as_deref()))
-            .selected(self.selected_effort.is_some())
-            .tooltip(t!("ai.effort"))
-            .dropdown_menu(move |mut menu, _, _| {
-                let choices: [(Option<&'static str>, SharedString); 4] = [
-                    (None, t!("ai.effort.default")),
-                    (Some("low"), t!("ai.effort.low")),
-                    (Some("medium"), t!("ai.effort.medium")),
-                    (Some("high"), t!("ai.effort.high")),
-                ];
-                for (val, label) in choices {
-                    let me = me_e.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(label)
-                            .checked(sel_effort.as_deref() == val)
-                            .on_click(move |_, _, cx| {
-                                if let Some(me) = me.upgrade() {
-                                    me.update(cx, |v, cx| {
-                                        v.selected_effort = val.map(str::to_string);
-                                        cx.notify();
-                                    });
-                                }
-                            }),
-                    );
-                }
-                menu
-            });
+        let effort_btn = (!self.profiles.is_empty()).then(|| {
+            options::effort_button(
+                "ai-new-effort",
+                self.selected_effort.as_deref(),
+                |v: &mut Self, effort| v.selected_effort = effort,
+                cx,
+            )
+        });
 
         h_flex()
             .gap_1()
             .items_center()
             .child(provider_btn)
             .children(model_btn)
-            .child(effort_btn)
+            .children(effort_btn)
             .into_any_element()
+    }
+
+    fn choose_profile(
+        &mut self,
+        profile: Option<Profile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected_profile = profile.as_ref().map(|p| p.id.clone());
+        let Some(p) = profile else {
+            return;
+        };
+        self.mode = p.mode;
+        self.prompt.update(cx, |input, cx| {
+            // What the user wrote stays; another profile's text does not.
+            let text = input.value();
+            if text.trim().is_empty() || self.profiles.iter().any(|x| x.prompt == text) {
+                input.set_value(p.prompt.clone(), window, cx);
+            }
+        });
     }
 
     fn render_new_task(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -1512,64 +1516,15 @@ impl AiView {
 
         let examples = v_flex()
             .gap_3()
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_medium()
-                            .text_color(theme.muted_foreground)
-                            .child(t!("ai.profiles")),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .flex_wrap()
-                            .children(termoak_ai::builtin_profiles().into_iter().enumerate().map(
-                                |(i, p)| {
-                                    let active =
-                                        self.selected_profile.as_deref() == Some(p.id.as_str());
-                                    let id = p.id.clone();
-                                    let starter = p.starter_prompt.clone();
-                                    let def_mode: &'static str = match p.default_mode.as_str() {
-                                        "read_only" => "read_only",
-                                        "confirm" => "confirm",
-                                        "auto" => "auto",
-                                        _ => "ask",
-                                    };
-                                    Button::new(("ai-new-profile", i))
-                                        .xsmall()
-                                        .map(|b| if active { b.primary() } else { b.ghost() })
-                                        .label(p.label)
-                                        .tooltip(p.description)
-                                        .on_click(cx.listener(
-                                            move |this, _: &ClickEvent, window, cx| {
-                                                if this.selected_profile.as_deref()
-                                                    == Some(id.as_str())
-                                                {
-                                                    this.selected_profile = None;
-                                                } else {
-                                                    this.selected_profile = Some(id.clone());
-                                                    this.mode = def_mode;
-                                                    if this.prompt.read(cx).value().trim().is_empty()
-                                                    {
-                                                        this.prompt.update(cx, |inp, cx| {
-                                                            inp.set_value(
-                                                                starter.clone(),
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        });
-                                                    }
-                                                }
-                                                cx.notify();
-                                            },
-                                        ))
-                                },
-                            )),
-                    ),
-            )
+            .when(!self.profiles.is_empty(), |this| {
+                this.child(options::profile_buttons(
+                    "ai-new-profile",
+                    &self.profiles,
+                    self.selected_profile.as_deref(),
+                    Self::choose_profile,
+                    cx,
+                ))
+            })
             .child(
                 v_flex()
                     .gap_2()

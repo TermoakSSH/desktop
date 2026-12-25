@@ -2984,7 +2984,7 @@ impl Render for HostsView {
                                 super::import_export::menu(menu, model.clone())
                             })
                     })
-                    .when(self.model.read(cx).logged_in(), |this| {
+                    .when(!self.model.read(cx).cloud_accounts().is_empty(), |this| {
                         let model = self.model.clone();
                         this.child(
                             Button::new("cloud-sync")

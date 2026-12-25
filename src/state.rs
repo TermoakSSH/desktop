@@ -27,7 +27,7 @@ use termoak_client::{
 use termoak_core::Id;
 use termoak_core::model::{
     Entity as CoreEntity, EntityKind, Group, Host, HostSecret, Identity, KnownHost, Network,
-    PortForward, Record, SecretUpdate, Snippet, SshKey, SyncMode, Team, TeamRole, User,
+    ForwardKind, PortForward, Record, SecretUpdate, Snippet, SshKey, SyncMode, Team, TeamRole, User,
 };
 use termoak_core::transfer::{Dependencies, TransferMode, TransferResult};
 use termoak_ssh::{Connection, ForwardHandle, ForwardSpec, ForwardStats};
@@ -220,6 +220,9 @@ pub enum ModelEvent {
     Server(Value),
     /// The current account changed (sign-in, sign-out, switcher).
     SessionChanged,
+    /// An API key or a program of the AI was added, changed or removed in
+    /// Settings: the pickers read what there is again.
+    AiProvidersChanged,
     /// First start after the data moved to one store per account
     /// ([`AppModel::take_layout_notice`]).
     LayoutMigrated,
@@ -627,6 +630,29 @@ impl RunningForward {
     }
 }
 
+/// Tunnel opened from the operations panel of a host: it is not saved, and
+/// lives until it is stopped or its connection ends.
+pub struct QuickTunnel {
+    pub id: Id,
+    /// Name of the host.
+    pub host: String,
+    pub dest: String,
+    pub port: u16,
+    pub running: RunningForward,
+}
+
+impl QuickTunnel {
+    /// Address on this computer.
+    pub fn local(&self) -> String {
+        format!("127.0.0.1:{}", self.running.bound_port)
+    }
+
+    /// Address it reaches, from the host.
+    pub fn dest_label(&self) -> String {
+        format!("{}:{}", self.dest, self.port)
+    }
+}
+
 /// Messages from the background tasks (per account).
 enum BgMsg {
     Synced(Id, Result<SyncReport, ClientError>),
@@ -765,6 +791,9 @@ pub struct AppModel {
     /// The events WebSocket of the current account is connected.
     pub events_online: bool,
     pub running_forwards: HashMap<Id, RunningForward>,
+    pub quick_tunnels: Vec<QuickTunnel>,
+    /// Removes the tunnels whose connection ended.
+    forward_watch: Option<Task<()>>,
     /// Tunnels starting (to disable their button).
     pub starting_forwards: Vec<Id>,
     /// Server sessions with something waiting for you that you are not
@@ -838,6 +867,8 @@ impl AppModel {
             last_sync: None,
             events_online: false,
             running_forwards: HashMap::new(),
+            quick_tunnels: Vec::new(),
+            forward_watch: None,
             starting_forwards: Vec::new(),
             session_alerts: HashMap::new(),
             bg_tx,
@@ -1877,6 +1908,7 @@ impl AppModel {
         let mut settings = self.settings.clone();
         settings.ai = ai;
         self.save_settings(settings, cx);
+        cx.emit(ModelEvent::AiProvidersChanged);
     }
 
     pub fn host(&self, id: Id) -> Option<&Host> {
@@ -1939,6 +1971,15 @@ impl AppModel {
         self.networks
             .iter()
             .filter(|n| n.scope == place.0 && self.vault_of(n) == place.1)
+            .collect()
+    }
+
+    /// Accounts whose server syncs cloud servers into a vault (0.8).
+    pub fn cloud_accounts(&self) -> Vec<Id> {
+        self.accounts
+            .iter()
+            .filter(|a| a.active() && crate::cloud_model::supported(&a.info.features))
+            .map(AccountModel::id)
             .collect()
     }
 
@@ -2657,6 +2698,7 @@ impl AppModel {
         conn: Option<Arc<Connection>>,
         cx: &mut Context<Self>,
     ) {
+        self.drop_closed_forwards(cx);
         if self.running_forwards.contains_key(&forward.id)
             || self.starting_forwards.contains(&forward.id)
         {
@@ -2699,6 +2741,7 @@ impl AppModel {
                                 conn,
                             },
                         );
+                        m.watch_forwards(cx);
                         m.toast(
                             ToastKind::Success,
                             t!("state.forward_started", label = label, port = bound_port)
@@ -2724,6 +2767,7 @@ impl AppModel {
         conn: Arc<Connection>,
         cx: &mut Context<Self>,
     ) {
+        self.drop_closed_forwards(cx);
         let pending: Vec<PortForward> = self
             .forwards
             .iter()
@@ -2739,17 +2783,162 @@ impl AppModel {
     /// Stops a running tunnel.
     pub fn stop_forward(&mut self, id: Id, cx: &mut Context<Self>) {
         if let Some(running) = self.running_forwards.remove(&id) {
-            // Dropped inside tokio: closing a remote tunnel needs it.
-            runtime::handle(cx).spawn(async move {
-                let RunningForward { handle, conn, .. } = running;
-                if let Ok(handle) = Arc::try_unwrap(handle) {
-                    handle.stop().await;
-                }
-                drop(conn);
-            });
+            release_forwards(vec![running], cx);
             cx.notify();
         }
     }
+
+    /// Opens a tunnel to a port of a host over a connection that is already
+    /// open, and copies its local address. The same one is not opened twice.
+    pub fn open_quick_tunnel(
+        &mut self,
+        host: String,
+        conn: Arc<Connection>,
+        dest: String,
+        port: u16,
+        cx: &mut Context<Self>,
+    ) {
+        self.drop_closed_forwards(cx);
+        if let Some(t) = self
+            .quick_tunnels
+            .iter()
+            .find(|t| t.port == port && t.dest == dest && Arc::ptr_eq(&t.running.conn, &conn))
+        {
+            let local = t.local();
+            self.tunnel_ready(local, cx);
+            return;
+        }
+        let spec = |bind_port: u16| ForwardSpec {
+            kind: ForwardKind::Local,
+            bind_address: "127.0.0.1".into(),
+            bind_port,
+            dest_host: Some(dest.clone()),
+            dest_port: Some(port),
+        };
+        // The same port if it is free, any other one otherwise.
+        let (wanted, any) = (spec(crate::ops_model::local_port(port)), spec(0));
+        let with = conn.clone();
+        runtime::run(
+            cx,
+            async move {
+                match with.start_forward(wanted).await {
+                    Ok(h) => Ok(h),
+                    Err(_) => with.start_forward(any).await,
+                }
+            },
+            move |m, res, cx| match res {
+                Ok(handle) => {
+                    let bound_port = handle.bound_port;
+                    let tunnel = QuickTunnel {
+                        id: termoak_core::new_id(),
+                        host,
+                        dest,
+                        port,
+                        running: RunningForward {
+                            handle: Arc::new(handle),
+                            bound_port,
+                            conn,
+                        },
+                    };
+                    let local = tunnel.local();
+                    m.quick_tunnels.push(tunnel);
+                    m.watch_forwards(cx);
+                    m.tunnel_ready(local, cx);
+                    cx.notify();
+                }
+                Err(e) => m.toast(ToastKind::Error, e, cx),
+            },
+        );
+    }
+
+    /// Whether there is any tunnel open, saved or not.
+    pub fn has_running_forwards(&self) -> bool {
+        !(self.running_forwards.is_empty() && self.quick_tunnels.is_empty())
+    }
+
+    fn tunnel_ready(&self, local: String, cx: &mut Context<Self>) {
+        let msg = t!("ops.ports.tunnel_started", address = local).to_string();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(local));
+        self.toast(ToastKind::Success, msg, cx);
+    }
+
+    pub fn stop_quick_tunnel(&mut self, id: Id, cx: &mut Context<Self>) {
+        if let Some(ix) = self.quick_tunnels.iter().position(|t| t.id == id) {
+            let running = self.quick_tunnels.remove(ix).running;
+            release_forwards(vec![running], cx);
+            cx.notify();
+        }
+    }
+
+    /// Looks from time to time whether the connection of a tunnel ended.
+    fn watch_forwards(&mut self, cx: &mut Context<Self>) {
+        if self.forward_watch.is_some() {
+            return;
+        }
+        self.forward_watch = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let more = this
+                    .update(cx, |m, cx| {
+                        m.drop_closed_forwards(cx);
+                        m.has_running_forwards()
+                    })
+                    .unwrap_or(false);
+                if !more {
+                    let _ = this.update(cx, |m, _| m.forward_watch = None);
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Tunnels whose connection ended carry nothing: they are removed, and
+    /// can be started again.
+    fn drop_closed_forwards(&mut self, cx: &mut Context<Self>) {
+        let closed: Vec<Id> = self
+            .running_forwards
+            .iter()
+            .filter(|(_, r)| r.conn.is_closed())
+            .map(|(id, _)| *id)
+            .collect();
+        let mut names = Vec::new();
+        let mut gone = Vec::new();
+        for id in closed {
+            gone.extend(self.running_forwards.remove(&id));
+            let saved = self.forwards.iter().find(|f| f.data.id == id);
+            names.extend(saved.map(|f| f.data.label.clone()));
+        }
+        for t in std::mem::take(&mut self.quick_tunnels) {
+            if t.running.conn.is_closed() {
+                names.push(format!("{} :{}", t.host, t.port));
+                gone.push(t.running);
+            } else {
+                self.quick_tunnels.push(t);
+            }
+        }
+        if gone.is_empty() {
+            return;
+        }
+        release_forwards(gone, cx);
+        self.toast(
+            ToastKind::Warning,
+            t!("state.forwards_closed", names = names.join(", ")),
+            cx,
+        );
+        cx.notify();
+    }
+}
+
+/// Drops tunnels inside tokio: closing a remote one needs it.
+fn release_forwards(list: Vec<RunningForward>, cx: &gpui::App) {
+    runtime::handle(cx).spawn(async move {
+        for RunningForward { handle, conn, .. } in list {
+            if let Ok(handle) = Arc::try_unwrap(handle) {
+                handle.stop().await;
+            }
+            drop(conn);
+        }
+    });
 }
 
 /// A This device item that can be uploaded to an account.

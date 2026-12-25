@@ -161,7 +161,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-shift-]", NextTab, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-[", PrevTab, Some(CONTEXT)),
         KeyBinding::new("cmd-1", GoHome, Some(CONTEXT)),
+        // In a terminal ⌘I asks for a command (see `terminal::init`).
         KeyBinding::new("cmd-i", ToggleCopilot, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-i", ToggleCopilot, Some(CONTEXT)),
         KeyBinding::new("cmd-,", OpenSettings, Some(CONTEXT)),
         KeyBinding::new("cmd-n", NewWindow, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-n", NewHost, Some(CONTEXT)),
@@ -197,7 +199,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-w", CloseTab, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-w", CloseTab, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-h", GoHome, Some(CONTEXT)),
+        // In a terminal Ctrl+Shift+I asks for a command (see `terminal::init`).
         KeyBinding::new("ctrl-shift-i", ToggleCopilot, Some(CONTEXT)),
+        KeyBinding::new("ctrl-alt-i", ToggleCopilot, Some(CONTEXT)),
         KeyBinding::new("ctrl-,", OpenSettings, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-n", NewHost, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-d", AddPane, Some(CONTEXT)),

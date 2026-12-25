@@ -487,6 +487,8 @@ struct State {
     title: String,
     status: TaskStatus,
     mode: PermissionMode,
+    /// Reasoning effort of the last request.
+    effort: Option<String>,
     messages: Vec<Message>,
     used_provider: Option<String>,
     error: Option<String>,
@@ -500,6 +502,8 @@ struct State {
 pub struct LocalConversation {
     pub id: Id,
     services: Arc<LocalAi>,
+    /// Routine task it was started for (id of a built-in profile).
+    profile: Option<String>,
     state: Mutex<State>,
     approvals: Mutex<HashMap<Id, oneshot::Sender<(bool, bool)>>>,
     cancel: Mutex<CancellationToken>,
@@ -513,15 +517,18 @@ impl LocalConversation {
     pub fn new(
         services: Arc<LocalAi>,
         mode: PermissionMode,
+        profile: Option<String>,
         events: mpsc::UnboundedSender<TaskEvent>,
     ) -> Arc<Self> {
         Arc::new(Self {
             id: new_id(),
             services,
+            profile,
             state: Mutex::new(State {
                 title: String::new(),
                 status: TaskStatus::Completed,
                 mode,
+                effort: None,
                 messages: Vec::new(),
                 used_provider: None,
                 error: None,
@@ -560,6 +567,7 @@ impl LocalConversation {
             "mode": s.mode.as_str(),
             "provider": "",
             "used_provider": s.used_provider,
+            "effort": s.effort,
             "created_at": s.created_at,
             "cost_micros": s.cost_micros,
             "error": s.error,
@@ -576,19 +584,8 @@ impl LocalConversation {
     }
 
     /// Adds the user's message and runs the agent in the background. The
-    /// first message carries the context (mode, terminal, memories).
-    #[allow(dead_code)]
+    /// first message carries the context (mode, terminal, memories, profile).
     pub fn send(
-        self: &Arc<Self>,
-        text: String,
-        run: LocalRun,
-        terminal: Option<Id>,
-    ) -> Result<(), String> {
-        self.send_with_effort(text, run, terminal, None)
-    }
-
-    /// Like [`Self::send`], with an optional reasoning effort override.
-    pub fn send_with_effort(
         self: &Arc<Self>,
         text: String,
         run: LocalRun,
@@ -602,6 +599,7 @@ impl LocalConversation {
             let mut s = self.state.lock();
             s.status = TaskStatus::Queued;
             s.error = None;
+            s.effort = effort;
             if s.title.is_empty() {
                 s.title = title_of(&text);
             }
@@ -609,13 +607,16 @@ impl LocalConversation {
         let cancel = CancellationToken::new();
         *self.cancel.lock() = cancel.clone();
         let this = self.clone();
-        tokio::spawn(async move { this.run(text, run, terminal, effort, cancel).await });
+        tokio::spawn(async move {
+            this.add_message(text, terminal).await;
+            this.run(run, cancel).await
+        });
         Ok(())
     }
 
-    /// Rewinds the conversation to the last user prompt and re-runs it with a
-    /// new provider/model/effort.
-    pub fn retry_with_effort(
+    /// Rewinds the conversation to the last user prompt and answers it again,
+    /// maybe with another provider, model or effort.
+    pub fn retry(
         self: &Arc<Self>,
         run: LocalRun,
         effort: Option<String>,
@@ -630,68 +631,21 @@ impl LocalConversation {
             }
             s.status = TaskStatus::Queued;
             s.error = None;
+            s.effort = effort;
         }
         let cancel = CancellationToken::new();
         *self.cancel.lock() = cancel.clone();
         let this = self.clone();
-        tokio::spawn(async move { this.run_existing(run, effort, cancel).await });
+        tokio::spawn(async move { this.run(run, cancel).await });
         Ok(())
     }
 
-    async fn run_existing(
-        self: Arc<Self>,
-        run: LocalRun,
-        effort: Option<String>,
-        cancel: CancellationToken,
-    ) {
-        let mut messages = self.state.lock().messages.clone();
-        self.set_status(TaskStatus::Running);
-        let mcp = if run.agent {
-            match LocalMcpServer::start(Arc::new(ConversationTools(self.clone()))).await {
-                Ok(server) => Some(server),
-                Err(e) => {
-                    self.finish(Err(AiError::Process {
-                        provider: "mcp".into(),
-                        message: e.to_string(),
-                    }));
-                    return;
-                }
-            }
-        } else {
-            None
+    async fn add_message(&self, text: String, terminal: Option<Id>) {
+        let (first, mode) = {
+            let s = self.state.lock();
+            (s.messages.is_empty(), s.mode)
         };
-        let registry = Registry::new(run.config);
-        let agent_run = AgentRun {
-            registry: &registry,
-            chain: run.chain,
-            tools: self.services.tools.specs(),
-            system: SYSTEM_PROMPT.to_string(),
-            session_id: format!("ses_{}", self.id.simple()),
-            max_steps: MAX_STEPS,
-            effort,
-            mcp: mcp
-                .as_ref()
-                .map(|m| (m.url().to_string(), m.token().to_string())),
-            cancel: cancel.clone(),
-        };
-        let hooks = ConversationHooks(self.clone());
-        let result = run_agent(agent_run, &mut messages, &hooks).await;
-        drop(mcp);
-        self.state.lock().messages = messages;
-        self.finish(result.map(|o| o.final_text));
-    }
-
-    async fn run(
-        self: Arc<Self>,
-        text: String,
-        run: LocalRun,
-        terminal: Option<Id>,
-        effort: Option<String>,
-        cancel: CancellationToken,
-    ) {
-        let first = self.state.lock().messages.is_empty();
         let prompt = if first {
-            let mode = self.state.lock().mode;
             let memories: Vec<String> = self
                 .services
                 .hosts
@@ -701,25 +655,42 @@ impl LocalConversation {
                 .into_iter()
                 .map(|m| m.content)
                 .collect();
-            context_block(
+            let context = context_block(
                 mode,
                 None,
                 terminal.map(|t| t.to_string()).as_deref(),
                 &memories,
-            ) + &text
+            );
+            // As the engine does with a task of a profile.
+            let profile = self
+                .profile
+                .as_deref()
+                .and_then(termoak_ai::profiles::profile_by_id)
+                .map(|p| {
+                    format!(
+                        "<context>\nProfile: {}\n{}\n</context>\n\n",
+                        p.label, p.system_hint
+                    )
+                })
+                .unwrap_or_default();
+            format!("{context}{profile}{text}")
         } else {
             text.clone()
         };
-        let mut messages = {
-            let mut s = self.state.lock();
-            s.messages.push(Message::user_text(prompt));
-            s.messages.clone()
-        };
+        self.state.lock().messages.push(Message::user_text(prompt));
         self.emit(TaskEvent::Message {
             role: "user".into(),
             text,
             provider: None,
         });
+    }
+
+    /// Runs the agent on the messages so far.
+    async fn run(self: Arc<Self>, run: LocalRun, cancel: CancellationToken) {
+        let (mut messages, effort) = {
+            let s = self.state.lock();
+            (s.messages.clone(), s.effort.clone())
+        };
         self.set_status(TaskStatus::Running);
 
         // External agents get the tools through a local MCP endpoint.
@@ -1161,7 +1132,7 @@ mod tests {
         let session = new_id();
         *term.id.lock() = Some(session);
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let conv = LocalConversation::new(services(term.clone()), PermissionMode::ReadOnly, tx);
+        let conv = LocalConversation::new(services(term.clone()), PermissionMode::ReadOnly, None, tx);
         let typing = |cmd: &str| json!({"session_id": session.to_string(), "input": cmd});
 
         // Read-only: changes are denied, reading commands run.
@@ -1293,7 +1264,12 @@ mod tests {
         *term.id.lock() = Some(session);
         let services = services(term.clone());
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let conv = LocalConversation::new(services.clone(), PermissionMode::Ask, tx);
+        let conv = LocalConversation::new(
+            services.clone(),
+            PermissionMode::Ask,
+            Some("web_logs".into()),
+            tx,
+        );
 
         let mut config = AiConfig::default();
         let mut provider = termoak_ai::config::builtin_providers()["openrouter"].clone();
@@ -1309,8 +1285,13 @@ mod tests {
             )],
             agent: false,
         };
-        conv.send("is the server ok?".into(), run, Some(session))
-            .unwrap();
+        conv.send(
+            "is the server ok?".into(),
+            run,
+            Some(session),
+            Some("high".into()),
+        )
+        .unwrap();
         assert!(conv.is_running());
 
         let mut tools = Vec::new();
@@ -1344,11 +1325,13 @@ mod tests {
         );
         assert!(requests[0].contains("\"send_to_terminal\""));
         assert!(requests[0].contains("Permission mode: ask"));
+        assert!(requests[0].contains("Profile: "));
         assert!(requests[1].contains("load average"));
 
         let view = conv.view();
         assert_eq!(view["status"], "completed");
         assert_eq!(view["used_provider"], "openrouter::test-model");
+        assert_eq!(view["effort"], "high");
         assert_eq!(view["cost_micros"], 1200);
         // The usage is recorded on this computer.
         assert_eq!(spent_this_month(&services.store).await.unwrap(), 1200);

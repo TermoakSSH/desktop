@@ -14,6 +14,7 @@ pub mod find;
 pub mod input;
 pub mod latency;
 pub mod model;
+mod monitor;
 pub mod mouse;
 mod osc7;
 pub mod paste;
@@ -105,7 +106,11 @@ gpui::actions!(
         /// suggests (typed, never run).
         AiCommandFromLine,
         /// Opens the inline AI command generator (`⌘I` / `Ctrl+Shift+I`).
-        AskAiCommand
+        AskAiCommand,
+        /// Shows or hides the live monitor of the host.
+        ToggleMonitor,
+        /// Shows or hides the operations of the host.
+        ToggleOperations
     ]
 );
 
@@ -519,15 +524,10 @@ pub struct TerminalView {
     access_sub: Option<gpui::Subscription>,
     /// Repaints the access countdown.
     access_tick: Option<Task<()>>,
-    /// Live agentless SSH metrics monitor strip (CPU, RAM, disk, load, processes).
-    monitor_open: bool,
-    monitor_expanded: bool,
-    metrics: Option<termoak_ssh::HostMetrics>,
-    /// Last net counters + computed bytes/sec `(ts_ms, rx, tx, rx_bps, tx_bps)`.
-    prev_net: Option<(i64, u64, u64, f64, f64)>,
-    monitor_err: Option<String>,
-    _monitor_task: Option<Task<()>>,
-    /// Agentless Docker / systemd / tail -f Ops drawer beside this terminal.
+    /// Live monitor of the host (CPU, memory, disk...) over the terminal.
+    monitor: monitor::Monitor,
+    /// Operations of the host (ports, containers, services, logs) beside the
+    /// terminal.
     ops_panel: Option<Entity<crate::views::ops::HostOpsPanel>>,
     _reader: Option<Task<()>>,
 }
@@ -603,12 +603,7 @@ impl TerminalView {
             send_unlock: false,
             access_sub: None,
             access_tick: None,
-            monitor_open: false,
-            monitor_expanded: false,
-            metrics: None,
-            prev_net: None,
-            monitor_err: None,
-            _monitor_task: None,
+            monitor: monitor::Monitor::default(),
             ops_panel: None,
             _reader: None,
         }
@@ -842,6 +837,7 @@ impl TerminalView {
         self.reset_share();
         self.latency.stop();
         self.latency_task = None;
+        self.monitor.pause();
         let (cols, rows) = (self.model.cols(), self.model.rows());
         let app = self.app.read(cx);
         let rt = runtime::handle(cx);
@@ -978,6 +974,7 @@ impl TerminalView {
                     self.can_write = true;
                     self.state = TermState::Running;
                     self.sync_size();
+                    self.resume_ops(cx);
                 }
                 Out::Shell => {
                     self.can_write = true;
@@ -992,6 +989,7 @@ impl TerminalView {
                     self.on_remote_seat(seat, cx);
                     self.state = TermState::Running;
                     self.sync_size();
+                    self.resume_ops(cx);
                 }
                 Out::Control {
                     driver,
@@ -1545,299 +1543,6 @@ impl TerminalView {
     /// SFTP).
     pub fn ssh_connection(&self) -> Option<Arc<Connection>> {
         self.local.as_ref().and_then(|t| t.connection().cloned())
-    }
-
-    /// Source for agentless live metrics and Docker / systemd / tail Ops:
-    /// direct SSH connection when local, or server pooled SSH when on a server session.
-    fn ops_source(&self, cx: &App) -> Option<crate::views::ops::OpsSource> {
-        if let Some(conn) = self.ssh_connection() {
-            return Some(crate::views::ops::OpsSource::Direct(conn));
-        }
-        if let TermKind::Server {
-            host_id: Some(host_id),
-            ..
-        } = &self.kind
-            && let Some(api) = self.account_api(cx)
-        {
-            return Some(crate::views::ops::OpsSource::Server {
-                api,
-                host_id: *host_id,
-            });
-        }
-        None
-    }
-
-    fn toggle_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.monitor_open {
-            self.monitor_open = false;
-            self._monitor_task = None;
-            self.metrics = None;
-            self.prev_net = None;
-            self.monitor_err = None;
-            cx.notify();
-            return;
-        }
-        let Some(src) = self.ops_source(cx) else {
-            return;
-        };
-        self.monitor_open = true;
-        self.monitor_err = None;
-        self.metrics = None;
-        self.prev_net = None;
-        self._monitor_task = Some(cx.spawn_in(window, async move |this, cx| {
-            loop {
-                let res = src.metrics().await;
-                let keep = this
-                    .update(cx, |this, cx| {
-                        if !this.monitor_open {
-                            return false;
-                        }
-                        match res {
-                            Ok(m) => {
-                                if let (Some(rx), Some(tx)) = (m.net_rx_bytes, m.net_tx_bytes) {
-                                    let now = m.collected_at_ms;
-                                    let (rx_bps, tx_bps) = match this.prev_net {
-                                        Some((pts, prx, ptx, _, _)) if now > pts => {
-                                            let dt = (now - pts) as f64 / 1000.0;
-                                            (
-                                                (rx.saturating_sub(prx) as f64) / dt,
-                                                (tx.saturating_sub(ptx) as f64) / dt,
-                                            )
-                                        }
-                                        _ => (0.0, 0.0),
-                                    };
-                                    this.prev_net = Some((now, rx, tx, rx_bps, tx_bps));
-                                }
-                                this.metrics = Some(m);
-                                this.monitor_err = None;
-                            }
-                            Err(e) => this.monitor_err = Some(e),
-                        }
-                        cx.notify();
-                        true
-                    })
-                    .unwrap_or(false);
-                if !keep {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-            }
-        }));
-        cx.notify();
-    }
-
-    fn toggle_ops(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ops_panel.is_some() {
-            self.ops_panel = None;
-            cx.notify();
-            return;
-        }
-        let Some(src) = self.ops_source(cx) else {
-            return;
-        };
-        let weak_exec = cx.entity().downgrade();
-        let weak_close = cx.entity().downgrade();
-        let panel = cx.new(|cx| {
-            crate::views::ops::HostOpsPanel::new(
-                src,
-                None,
-                move |cmd, window, cx| {
-                    if let Some(t) = weak_exec.upgrade() {
-                        t.update(cx, |t, cx| {
-                            t.write_input(cmd.into_bytes(), cx);
-                            t.focus.focus(window, cx);
-                        });
-                    }
-                },
-                move |_, cx| {
-                    if let Some(t) = weak_close.upgrade() {
-                        t.update(cx, |t, cx| {
-                            t.ops_panel = None;
-                            cx.notify();
-                        });
-                    }
-                },
-                window,
-                cx,
-            )
-        });
-        self.ops_panel = Some(panel);
-        cx.notify();
-    }
-
-    fn render_monitor_strip(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        if !self.monitor_open {
-            return None;
-        }
-        let theme = cx.theme();
-        let Some(m) = &self.metrics else {
-            let text = self
-                .monitor_err
-                .clone()
-                .unwrap_or_else(|| t!("ops.monitor.loading").to_string());
-            let color = if self.monitor_err.is_some() {
-                theme.danger
-            } else {
-                theme.muted_foreground
-            };
-            return Some(
-                h_flex()
-                    .px_3()
-                    .py_1()
-                    .gap_2()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .bg(theme.tab_bar)
-                    .text_xs()
-                    .text_color(color)
-                    .child(text)
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("mon-close-err")
-                            .xsmall()
-                            .ghost()
-                            .icon(ui::icon(IconName::X))
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.toggle_monitor(window, cx)
-                            })),
-                    )
-                    .into_any_element(),
-            );
-        };
-        let cpu_val = m.cpu_percent.unwrap_or(0.0);
-        let cpu_color = if cpu_val > 85.0 {
-            theme.danger
-        } else if cpu_val > 65.0 {
-            theme.warning
-        } else {
-            theme.success
-        };
-        let cpu = m
-            .cpu_percent
-            .map(|c| format!("CPU {c:.1}%"))
-            .unwrap_or_else(|| "CPU —".into());
-        let ram = match (m.mem_used_bytes, m.mem_total_bytes) {
-            (Some(u), Some(tot)) => {
-                format!("RAM {} / {}", ui::format_bytes(u), ui::format_bytes(tot))
-            }
-            _ => "RAM —".into(),
-        };
-        let root_disk = m
-            .disks
-            .iter()
-            .find(|d| d.mount == "/")
-            .or_else(|| m.disks.first());
-        let disk = root_disk
-            .map(|d| format!("{} {:.0}%", d.mount, d.used_percent))
-            .unwrap_or_else(|| "Disk —".into());
-        let load = m
-            .load_1
-            .map(|l| format!("Load {l:.2}"))
-            .unwrap_or_default();
-        let up = m
-            .uptime_secs
-            .map(|s| format!("Up {}", crate::views::ops::format_uptime(s)))
-            .unwrap_or_default();
-        let net = self
-            .prev_net
-            .filter(|(_, _, _, rx, tx)| *rx > 0.0 || *tx > 0.0)
-            .map(|(_, _, _, rx, tx)| {
-                format!(
-                    "↓{}/s ↑{}/s",
-                    ui::format_bytes(rx as u64),
-                    ui::format_bytes(tx as u64)
-                )
-            });
-
-        let strip = h_flex()
-            .px_3()
-            .py_1()
-            .gap_3()
-            .items_center()
-            .flex_wrap()
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.tab_bar)
-            .text_xs()
-            .child(ui::pill(cpu, cpu_color))
-            .child(ram)
-            .child(disk)
-            .when(!load.is_empty(), |this| {
-                this.child(div().text_color(theme.muted_foreground).child(load))
-            })
-            .when(!up.is_empty(), |this| {
-                this.child(div().text_color(theme.muted_foreground).child(up))
-            })
-            .when_some(net, |this, n| {
-                this.child(div().text_color(theme.muted_foreground).child(n))
-            })
-            .child(div().flex_1())
-            .child(
-                Button::new("mon-expand")
-                    .xsmall()
-                    .ghost()
-                    .label(if self.monitor_expanded {
-                        t!("ops.monitor.less")
-                    } else {
-                        t!("ops.monitor.details")
-                    })
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.monitor_expanded = !this.monitor_expanded;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("mon-close")
-                    .xsmall()
-                    .ghost()
-                    .icon(ui::icon(IconName::X))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.toggle_monitor(window, cx)
-                    })),
-            );
-
-        let detail = self.monitor_expanded.then(|| {
-            h_flex()
-                .px_3()
-                .py_2()
-                .gap_4()
-                .items_start()
-                .flex_wrap()
-                .border_b_1()
-                .border_color(theme.border)
-                .bg(theme.sidebar)
-                .text_xs()
-                .child(
-                    v_flex()
-                        .gap_1()
-                        .min_w(px(220.))
-                        .child(div().font_semibold().child(t!("ops.monitor.disks")))
-                        .children(m.disks.iter().map(|d| {
-                            div().text_color(theme.muted_foreground).child(format!(
-                                "{}  {} / {} ({:.0}%)",
-                                d.mount,
-                                ui::format_bytes(d.used_bytes),
-                                ui::format_bytes(d.total_bytes),
-                                d.used_percent
-                            ))
-                        })),
-                )
-                .child(
-                    v_flex()
-                        .gap_1()
-                        .min_w(px(260.))
-                        .child(div().font_semibold().child(t!("ops.monitor.top_processes")))
-                        .children(m.top_processes.iter().take(6).map(|p| {
-                            div().text_color(theme.muted_foreground).child(format!(
-                                "{:4.1}% CPU  {:4.1}% MEM  {} ({}, #{})",
-                                p.cpu_percent, p.mem_percent, p.command, p.user, p.pid
-                            ))
-                        })),
-                )
-        });
-
-        Some(v_flex().child(strip).children(detail).into_any_element())
     }
 
     /// Whether the session ended or failed (reconnect makes sense).
@@ -4439,12 +4144,12 @@ impl TerminalView {
                 this.child(
                     Button::new("monitor-toggle")
                         .small()
-                        .map(|b| if self.monitor_open { b.primary() } else { b.ghost() })
+                        .map(|b| if self.monitor.open { b.primary() } else { b.ghost() })
                         .icon(ui::icon(IconName::Gauge))
                         .when(!compact, |b| b.label(t!("ops.monitor.short")))
                         .tooltip(t!("ops.monitor.toggle"))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.toggle_monitor(window, cx)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.toggle_monitor(cx)
                         })),
                 )
                 .child(
@@ -4453,7 +4158,7 @@ impl TerminalView {
                         .map(|b| if self.ops_panel.is_some() { b.primary() } else { b.ghost() })
                         .icon(ui::icon(IconName::Layers))
                         .when(!compact, |b| b.label(t!("ops.short")))
-                        .tooltip(t!("ops.title"))
+                        .tooltip(t!("ops.toggle"))
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.toggle_ops(window, cx)
                         })),
@@ -4724,7 +4429,7 @@ impl Render for TerminalView {
         let _ = window;
         self.poll_latency(cx);
         let toolbar = self.render_toolbar(cx);
-        let monitor_strip = self.render_monitor_strip(cx);
+        let monitor_strip = self.render_monitor(cx);
         let ops_panel = self.ops_panel.clone();
         let banners = self.render_share_banners(cx);
         let overlay = self
@@ -4790,6 +4495,10 @@ impl Render for TerminalView {
                     .on_action(cx.listener(Self::on_explain_selection_error))
                     .on_action(cx.listener(Self::on_ai_command_from_line))
                     .on_action(cx.listener(Self::on_ask_ai_command))
+                    .on_action(cx.listener(|this, _: &ToggleMonitor, _, cx| this.toggle_monitor(cx)))
+                    .on_action(cx.listener(|this, _: &ToggleOperations, window, cx| {
+                        this.toggle_ops(window, cx)
+                    }))
                     // Motion and release are registered by the element for the whole window.
                     .on_any_mouse_down(cx.listener(Self::mouse_down))
                     .on_scroll_wheel(cx.listener(Self::scroll_wheel))

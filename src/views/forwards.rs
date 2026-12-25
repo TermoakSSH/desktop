@@ -41,14 +41,14 @@ impl ForwardsView {
     pub fn new(model: Entity<AppModel>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subs = vec![cx.observe(&model, |this, model, cx| {
             // Refresh the statistics periodically while there are active tunnels.
-            if !model.read(cx).running_forwards.is_empty() && this._ticker.is_none() {
+            if model.read(cx).has_running_forwards() && this._ticker.is_none() {
                 this._ticker = Some(cx.spawn(async move |this, cx| {
                     loop {
                         cx.background_executor().timer(Duration::from_secs(1)).await;
                         let keep = this
                             .update(cx, |this, cx| {
                                 cx.notify();
-                                !this.model.read(cx).running_forwards.is_empty()
+                                this.model.read(cx).has_running_forwards()
                             })
                             .unwrap_or(false);
                         if !keep {
@@ -332,6 +332,100 @@ impl ForwardsView {
     }
 }
 
+impl ForwardsView {
+    /// Tunnels opened from the operations of a host: not saved, they only
+    /// can be copied and stopped.
+    fn quick_tunnels(
+        &self,
+        list: Vec<(Id, String, String, String, termoak_ssh::ForwardStats)>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let theme = cx.theme();
+        let rows = list
+            .into_iter()
+            .enumerate()
+            .map(|(i, (id, host, local, dest, stats))| {
+                let copy = local.clone();
+                h_flex()
+                    .p_3()
+                    .gap_3()
+                    .items_center()
+                    .rounded(theme.radius_lg)
+                    .border_1()
+                    .border_color(theme.success)
+                    .bg(theme.secondary)
+                    .child(
+                        ui::icon(IconName::ArrowLeftRight)
+                            .size(px(20.))
+                            .text_color(theme.success),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(div().font_semibold().text_sm().child(local.clone()))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(t!(
+                                        "forwards.route.local",
+                                        bind = local,
+                                        dest = dest,
+                                        host = host
+                                    )),
+                            )
+                            .child(div().text_xs().text_color(theme.success).child(t!(
+                                "forwards.quick.stats",
+                                total = stats.total_connections,
+                                open = stats.active_connections,
+                                down = ui::format_bytes(stats.bytes_in),
+                                up = ui::format_bytes(stats.bytes_out)
+                            ))),
+                    )
+                    .child(
+                        Button::new(("copy-quick", i))
+                            .small()
+                            .ghost()
+                            .icon(ui::icon(IconName::Copy))
+                            .tooltip(t!("common.copy"))
+                            .on_click(move |_: &ClickEvent, window, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    copy.clone(),
+                                ));
+                                ui::success(window, cx, t!("common.copied"));
+                            }),
+                    )
+                    .child(
+                        Button::new(("stop-quick", i))
+                            .small()
+                            .danger()
+                            .icon(ui::icon(IconName::CircleStop))
+                            .label(t!("forwards.stop"))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.model.update(cx, |m, cx| m.stop_quick_tunnel(id, cx));
+                            })),
+                    )
+            });
+        v_flex()
+            .gap_2()
+            .child(
+                div()
+                    .font_semibold()
+                    .text_sm()
+                    .child(t!("forwards.quick.title")),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(t!("forwards.quick.hint")),
+            )
+            .children(rows)
+    }
+}
+
 impl Render for ForwardsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
@@ -354,8 +448,16 @@ impl Render for ForwardsView {
                 (rec, running, starting, host, editable)
             })
             .collect();
+        let quick: Vec<_> = m
+            .quick_tunnels
+            .iter()
+            .map(|t| (t.id, t.host.clone(), t.local(), t.dest_label(), t.running.stats()))
+            .collect();
+        let quick = (!quick.is_empty()).then(|| self.quick_tunnels(quick, cx));
         let theme = cx.theme();
-        let list: gpui::AnyElement = if rows.is_empty() {
+        let list: gpui::AnyElement = if rows.is_empty() && quick.is_some() {
+            div().into_any_element()
+        } else if rows.is_empty() {
             ui::empty_state(
                 IconName::ArrowLeftRight,
                 t!("forwards.empty.title"),
@@ -529,7 +631,7 @@ impl Render for ForwardsView {
                     v_flex()
                         .size_full()
                         .overflow_y_scrollbar()
-                        .child(div().p_6().child(list)),
+                        .child(v_flex().p_6().gap_6().children(quick).child(list)),
                 ),
             )
     }

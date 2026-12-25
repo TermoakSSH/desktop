@@ -187,8 +187,12 @@ pub fn api_error_text(code: &str) -> Option<String> {
     if code.is_empty() {
         return None;
     }
-    let key = format!("error.{code}");
-    crate::_rust_i18n_try_translate(&current(), &key).map(|s| s.into_owned())
+    try_text(&format!("error.{code}"))
+}
+
+/// Text of a key built at runtime, if there is one.
+pub fn try_text(key: &str) -> Option<String> {
+    crate::_rust_i18n_try_translate(&current(), key).map(|s| s.into_owned())
 }
 
 #[cfg(test)]

@@ -48,6 +48,8 @@ mod logos;
 mod menus;
 mod networks;
 mod notifications;
+mod ops_model;
+mod cloud_model;
 mod palette;
 mod panes;
 mod prompts;
